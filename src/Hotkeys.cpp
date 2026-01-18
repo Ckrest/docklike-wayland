@@ -111,7 +111,7 @@ namespace Hotkeys
 
 	gboolean threadSafeSwitch(gpointer data)
 	{
-		Wnck::switchToLastWindow(g_get_monotonic_time() / 1000);
+		WaylandWnck::switchToLastWindow(g_get_monotonic_time() / 1000);
 		return false;
 	}
 

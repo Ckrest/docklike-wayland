@@ -38,4 +38,4 @@ intltool-*
 Makefile.in
 po/Makefile*
 Makecache
-xfce4-docklike-plugin-*.tar.*
+xfce4-docklike-plugin-*.tar.*.system/

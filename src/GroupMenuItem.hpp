@@ -13,7 +13,7 @@
 
 #include "GroupWindow.hpp"
 #include "Helpers.hpp"
-#include "Wnck.hpp"
+#include "WaylandWnck.hpp"
 
 class GroupWindow;
 
@@ -25,16 +25,21 @@ class GroupMenuItem
 
 	void updateLabel();
 	void updateIcon();
+	void captureWindowThumbnail();
 
 	GroupWindow* mGroupWindow;
 
 	GtkEventBox* mItem;
 	GtkGrid* mGrid;
+	GtkImage* mPreviewImage;  // Window preview screenshot
 	GtkImage* mIcon;
 	GtkLabel* mLabel;
 	GtkButton* mCloseButton;
 
 	Help::Gtk::Timeout mDragSwitchTimeout;
+
+	// Capture state
+	bool mCaptureInProgress;
 };
 
 #endif

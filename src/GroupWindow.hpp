@@ -2,13 +2,14 @@
  * Docklike Taskbar - A modern, minimalist taskbar for XFCE
  * Copyright (c) 2019-2020 Nicolas Szabo <nszabo@vivaldi.net>
  * gnu.org/licenses/gpl-3.0
+ *
+ * Modified for Wayland support using wlr-foreign-toplevel protocol
  */
 
 #ifndef GROUPWINDOW_HPP
 #define GROUPWINDOW_HPP
 
 #include <gtk/gtk.h>
-#include <libwnck/libwnck.h>
 
 #include <iostream>
 
@@ -17,16 +18,17 @@
 #include "Group.hpp"
 #include "GroupMenuItem.hpp"
 #include "Helpers.hpp"
+#include "LifecycleGuard.hpp"
 #include "Plugin.hpp"
-#include "Wnck.hpp"
+#include "WaylandWnck.hpp"
 
 class GroupMenuItem;
 class Group;
 
-class GroupWindow
+class GroupWindow : public LifecycleGuard
 {
   public:
-	GroupWindow(WnckWindow* wnckWindow);
+	GroupWindow(void* waylandHandle); // zwlr_foreign_toplevel_handle_v1*
 	~GroupWindow();
 
 	void getInGroup();
@@ -35,16 +37,16 @@ class GroupWindow
 	void onActivate();
 	void onUnactivate();
 
-	bool getState(WnckWindowState flagMask);
+	bool getState(uint32_t flagMask);
 
 	void activate(guint32 timestamp);
 	void minimize();
 	void showMenu();
 
 	Group* mGroup;
-	bool mGroupAssociated;
+	bool mGroupAssociated = false;
 
-	WnckWindow* mWnckWindow;
+	void* mWaylandHandle; // zwlr_foreign_toplevel_handle_v1*
 	GroupMenuItem* mGroupMenuItem;
 
 	GdkMonitor* mMonitor = NULL;

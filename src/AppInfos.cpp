@@ -9,21 +9,122 @@
 void AppInfo::launch()
 {
 	GDesktopAppInfo* info = g_desktop_app_info_new_from_filename(this->path.c_str());
+	if (info == NULL)
+		return;
 
-	g_app_info_launch((GAppInfo*)info, NULL, NULL, NULL);
+	const gchar* command = g_app_info_get_commandline(G_APP_INFO(info));
+	if (command == NULL)
+	{
+		g_object_unref(info);
+		return;
+	}
+
+	// Expand field codes (remove %u, %U, %f, %F, etc.)
+	gchar* expanded = xfce_expand_desktop_entry_field_codes(command, NULL,
+		g_app_info_get_icon(G_APP_INFO(info)) ? g_icon_to_string(g_app_info_get_icon(G_APP_INFO(info))) : NULL,
+		g_app_info_get_name(G_APP_INFO(info)),
+		NULL,
+		g_desktop_app_info_get_boolean(info, "Terminal"));
+
+	gchar** argv = NULL;
+	GError* error = NULL;
+
+	if (g_shell_parse_argv(expanded, NULL, &argv, &error))
+	{
+		// Use xfce_spawn to launch detached from panel (child_process=FALSE reparents to init)
+		xfce_spawn(gdk_screen_get_default(),
+			g_app_info_get_id(G_APP_INFO(info)) ? g_path_get_dirname(this->path.c_str()) : NULL,
+			argv, NULL, G_SPAWN_SEARCH_PATH,
+			g_desktop_app_info_get_boolean(info, "StartupNotify"),
+			gtk_get_current_event_time(),
+			this->icon.c_str(),
+			FALSE,  // child_process=FALSE means detach/reparent to init
+			&error);
+
+		g_strfreev(argv);
+	}
+
+	if (error != NULL)
+	{
+		DL_ERR("launch failed app=%s: %s", this->name.c_str(), error->message);
+		g_error_free(error);
+	}
+
+	g_free(expanded);
+	g_object_unref(info);
 }
 
 void AppInfo::launch_action(const gchar* action)
 {
 	GDesktopAppInfo* info = g_desktop_app_info_new_from_filename(this->path.c_str());
+	if (info == NULL)
+		return;
 
-	g_desktop_app_info_launch_action(info, action, NULL);
+	// Get the action's Exec line from the desktop file
+	gchar* action_group = g_strdup_printf("Desktop Action %s", action);
+	GKeyFile* keyfile = g_key_file_new();
+
+	if (g_key_file_load_from_file(keyfile, this->path.c_str(), G_KEY_FILE_NONE, NULL))
+	{
+		gchar* exec = g_key_file_get_string(keyfile, action_group, "Exec", NULL);
+		if (exec != NULL)
+		{
+			// Expand field codes
+			gchar* expanded = xfce_expand_desktop_entry_field_codes(exec, NULL,
+				this->icon.c_str(), this->name.c_str(), NULL, FALSE);
+
+			gchar** argv = NULL;
+			GError* error = NULL;
+
+			if (g_shell_parse_argv(expanded, NULL, &argv, &error))
+			{
+				xfce_spawn(gdk_screen_get_default(),
+					NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+					FALSE, gtk_get_current_event_time(),
+					this->icon.c_str(), FALSE, &error);
+				g_strfreev(argv);
+			}
+
+			if (error != NULL)
+			{
+				DL_ERR("launch action failed action=%s: %s", action, error->message);
+				g_error_free(error);
+			}
+
+			g_free(expanded);
+			g_free(exec);
+		}
+	}
+
+	g_key_file_free(keyfile);
+	g_free(action_group);
+	g_object_unref(info);
 }
 
 void AppInfo::edit()
 {
-	gchar* command = g_strconcat("exo-desktop-item-edit ", g_shell_quote(this->path.c_str()), NULL);
-	g_spawn_command_line_async(command, NULL);
+	gchar* quoted = g_shell_quote(this->path.c_str());
+	gchar* command = g_strconcat("exo-desktop-item-edit ", quoted, NULL);
+	g_free(quoted);
+
+	gchar** argv = NULL;
+	GError* error = NULL;
+
+	if (g_shell_parse_argv(command, NULL, &argv, &error))
+	{
+		xfce_spawn(gdk_screen_get_default(),
+			NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+			FALSE, gtk_get_current_event_time(),
+			"preferences-desktop", FALSE, &error);
+		g_strfreev(argv);
+	}
+
+	if (error != NULL)
+	{
+		DL_ERR("edit launcher failed: %s", error->message);
+		g_error_free(error);
+	}
+
 	g_free(command);
 }
 
@@ -139,7 +240,7 @@ namespace AppInfos
 
 	void* threadedXDGDirectoryWatcher(void* dirPath)
 	{
-		std::cout << "watch XDG dir: " << *(std::string*)dirPath << std::endl;
+		DL_APPINFO("watching %s", ((std::string*)dirPath)->c_str());
 
 		int fd = inotify_init();
 		int wd = inotify_add_watch(fd, ((std::string*)dirPath)->c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
@@ -156,7 +257,7 @@ namespace AppInfos
 			while (i < len)
 			{
 				event = (struct inotify_event*)&buf[i];
-				std::cout << "new file detected:" << event->name << std::endl;
+				DL_APPINFO("new file detected: %s", event->name);
 
 				loadDesktopEntry(*(std::string*)dirPath, event->name);
 
@@ -177,7 +278,7 @@ namespace AppInfos
 	{
 		for (std::string xdgDir : mXdgDataDirs)
 		{
-			std::cout << "XDGDirectories:" << xdgDir << std::endl;
+			DL_APPINFO("scanning %s", xdgDir.c_str());
 
 			DIR* directory = opendir(xdgDir.c_str());
 			if (directory == NULL)
@@ -221,40 +322,67 @@ namespace AppInfos
 
 	AppInfo* search(std::string id)
 	{
+		std::string originalId = id;
 		groupNameTransform(id);
 
+		DL_APPINFO("searching for '%s'%s", originalId.c_str(),
+			(id != originalId) ? (" (transformed to '" + id + "')").c_str() : "");
+
+		// Strategy 1: WMClass lookup
 		AppInfo* ai = mAppInfoWMClasses.get(id);
 		if (ai != NULL)
+		{
+			DL_APPINFO("'%s' → MATCH via WMClass → '%s'", id.c_str(), ai->path.c_str());
 			return ai;
+		}
 
+		// Strategy 2: Desktop ID lookup
 		ai = mAppInfoIds.get(id);
 		if (ai != NULL)
+		{
+			DL_APPINFO("'%s' → MATCH via desktop_id → '%s'", id.c_str(), ai->path.c_str());
 			return ai;
+		}
 
+		// Strategy 3: Desktop ID with first word only
 		uint pos = id.find(' ');
 		if (pos != std::string::npos)
 		{
-			id = id.substr(0, pos);
+			std::string firstWord = id.substr(0, pos);
 
-			ai = mAppInfoIds.get(id);
+			ai = mAppInfoIds.get(firstWord);
 			if (ai != NULL)
+			{
+				DL_APPINFO("'%s' → MATCH via desktop_id (first word '%s') → '%s'",
+					id.c_str(), firstWord.c_str(), ai->path.c_str());
 				return ai;
+			}
 		}
 
+		// Strategy 4: Name lookup
 		ai = mAppInfoNames.get(id);
 		if (ai != NULL)
+		{
+			DL_APPINFO("'%s' → MATCH via name → '%s'", id.c_str(), ai->path.c_str());
 			return ai;
+		}
 
+		// Strategy 5: Name lookup with first word
 		pos = id.find(' ');
 		if (pos != std::string::npos)
 		{
-			id = id.substr(0, pos);
+			std::string firstWord = id.substr(0, pos);
 
-			ai = mAppInfoNames.get(id);
+			ai = mAppInfoNames.get(firstWord);
 			if (ai != NULL)
+			{
+				DL_APPINFO("'%s' → MATCH via name (first word '%s') → '%s'",
+					id.c_str(), firstWord.c_str(), ai->path.c_str());
 				return ai;
+			}
 		}
 
+		// Strategy 6: GIO desktop app search
 		gchar*** gioPath = g_desktop_app_info_search(id.c_str());
 
 		if (gioPath != NULL && gioPath[0] != NULL && gioPath[0][0] != NULL && gioPath[0][0][0] != '\0')
@@ -269,9 +397,15 @@ namespace AppInfos
 			g_free(gioPath);
 
 			if (ai != NULL)
+			{
+				DL_APPINFO("'%s' → MATCH via GIO search (found '%s') → '%s'",
+					id.c_str(), gioId.c_str(), ai->path.c_str());
 				return ai;
+			}
 		}
 
+		// No match found - create empty AppInfo
+		DL_APPINFO("'%s' → NO MATCH, creating empty AppInfo", id.c_str());
 		return new AppInfo({"", "", id});
 	}
 

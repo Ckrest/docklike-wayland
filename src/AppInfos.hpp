@@ -11,6 +11,12 @@
 #include <sys/inotify.h>
 
 #include <gio/gdesktopappinfo.h>
+#include <gtk/gtk.h>
+
+extern "C"
+{
+#include <libxfce4ui/libxfce4ui.h>
+}
 
 #include <iostream>
 

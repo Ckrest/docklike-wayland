@@ -2,79 +2,35 @@
  * Docklike Taskbar - A modern, minimalist taskbar for XFCE
  * Copyright (c) 2019-2020 Nicolas Szabo <nszabo@vivaldi.net>
  * gnu.org/licenses/gpl-3.0
+ *
+ * Modified for Wayland support using wlr-foreign-toplevel protocol
  */
 
 #include "GroupWindow.hpp"
 
-GroupWindow::GroupWindow(WnckWindow* wnckWindow)
+GroupWindow::GroupWindow(void* waylandHandle)
 {
-	mWnckWindow = wnckWindow;
+	mWaylandHandle = waylandHandle;
 	mGroupMenuItem = new GroupMenuItem(this);
 
-	std::string groupName = Wnck::getGroupName(this); // check here for exotic group association (like libreoffice)
+	std::string groupName = WaylandWnck::getGroupName(this);
+	DL_WINDOW("groupName='%s'", groupName.c_str());
+
 	AppInfo* appInfo = AppInfos::search(groupName);
+	DL_WINDOW("appInfo: path='%s' name='%s'",
+		appInfo->path.empty() ? "(empty)" : appInfo->path.c_str(),
+		appInfo->name.empty() ? "(empty)" : appInfo->name.c_str());
 
 	mGroup = Dock::prepareGroup(appInfo);
 
-	//--------------------------------------------------
+	// Note: In Wayland, events are handled by WaylandWnck.cpp
+	// No signal connections needed here - the protocol automatically
+	// sends us title, app_id, and state updates
 
-	/*std::cout << "SEARCHING GROUPNAME:" << groupName << std::endl;
-	if (appInfo == NULL)
-		std::cout << "NO MATCH:" << 0 << std::endl;
-	else
-	{
-		std::cout << "> APPINFO NAME:" << appInfo->name << std::endl;
-		std::cout << "> APPINFO PATH:" << appInfo->path << std::endl;
-		std::cout << "> APPINFO ICON:" << appInfo->icon << std::endl;
-	}*/
+	// Join the group
+	getInGroup();
 
-	// signal connection
-	g_signal_connect(G_OBJECT(mWnckWindow), "name-changed",
-		G_CALLBACK(+[](WnckWindow* window, GroupWindow* me) {
-			me->mGroupMenuItem->updateLabel();
-		}),
-		this);
-
-	g_signal_connect(G_OBJECT(mWnckWindow), "icon-changed",
-		G_CALLBACK(+[](WnckWindow* window, GroupWindow* me) {
-			me->mGroupMenuItem->updateIcon();
-		}),
-		this);
-
-	g_signal_connect(G_OBJECT(mWnckWindow), "state-changed",
-		G_CALLBACK(+[](WnckWindow* window, WnckWindowState changed_mask,
-						WnckWindowState new_state, GroupWindow* me) {
-			me->updateState();
-		}),
-		this);
-
-	g_signal_connect(G_OBJECT(mWnckWindow), "workspace-changed",
-		G_CALLBACK(+[](WnckWindow* window, GroupWindow* me) {
-			me->updateState();
-		}),
-		this);
-
-	g_signal_connect(G_OBJECT(mWnckWindow), "geometry-changed",
-		G_CALLBACK(+[](WnckWindow* window, GroupWindow* me) {
-			me->updateState();
-		}),
-		this);
-
-	g_signal_connect(G_OBJECT(mWnckWindow), "class-changed",
-		G_CALLBACK(+[](WnckWindow* window, GroupWindow* me) {
-			std::string groupName = Wnck::getGroupName(me);
-			Group* group = Dock::prepareGroup(AppInfos::search(groupName));
-			if (group != me->mGroup)
-			{
-				me->leaveGroup();
-				me->mGroup = group;
-				me->getInGroup();
-				Wnck::setActiveWindow();
-			}
-		}),
-		this);
-
-	// initial state
+	// Initial state
 	updateState();
 
 	mGroupMenuItem->updateIcon();
@@ -83,8 +39,11 @@ GroupWindow::GroupWindow(WnckWindow* wnckWindow)
 
 GroupWindow::~GroupWindow()
 {
+	markDestroying();
+	DL_WINDOW("destroying handle=%p", mWaylandHandle);
 	leaveGroup();
 	delete mGroupMenuItem;
+	markDestroyed();
 }
 
 void GroupWindow::getInGroup()
@@ -124,78 +83,45 @@ void GroupWindow::onUnactivate()
 		mGroup->onWindowUnactivate();
 }
 
-bool GroupWindow::getState(WnckWindowState flagMask)
+bool GroupWindow::getState(uint32_t flagMask)
 {
 	return (mState & flagMask) != 0;
 }
 
 void GroupWindow::activate(guint32 timestamp)
 {
-	Wnck::activate(this, timestamp);
+	WaylandWnck::activate(this, timestamp);
 }
 
 void GroupWindow::minimize()
 {
-	Wnck::minimize(this);
+	WaylandWnck::minimize(this);
 }
 
 void GroupWindow::showMenu() {}
 
 void GroupWindow::updateState()
 {
-	mState = Wnck::getState(this);
+	mState = WaylandWnck::getState(this);
 
-	bool onWorkspace = true;
-	if (Settings::onlyDisplayVisible)
-	{
-		WnckWorkspace* windowWorkspace = wnck_window_get_workspace(mWnckWindow);
-		if (windowWorkspace != NULL)
-		{
-			WnckWorkspace* activeWorkspace = wnck_screen_get_active_workspace(Wnck::mWnckScreen);
+	// Simplified state checking for Wayland
+	// The protocol doesn't expose workspace/geometry information directly
+	// For now, we show all windows that aren't marked to skip the tasklist
 
-			if (windowWorkspace != activeWorkspace)
-				onWorkspace = false;
-		}
-	}
+	bool onWorkspace = true; // Always true for now
+	bool onScreen = true;    // Always true for now
 
-	bool onScreen = true;
+	// TODO: Re-implement workspace filtering using ext_workspace protocol if needed
+	// TODO: Re-implement monitor filtering using wl_output events if needed
 
-	bool monitorChanged = false;
-	if (Settings::onlyDisplayScreen)
-	{
-		// Adapted from Xfce panel's tasklist-widget.c
-		gint x, y, w, h;
-		GdkWindow* window;
-
-		/* The tasklist itself. */
-		window = gtk_widget_get_window(GTK_WIDGET(Plugin::mXfPlugin));
-
-		/* The window we are making a button for. */
-		wnck_window_get_geometry(mWnckWindow, &x, &y, &w, &h);
-
-		GdkMonitor* currMonitor = gdk_display_get_monitor_at_point(Plugin::display, x + (w / 2), y + (h / 2));
-
-		/* Ask Gdk if they are on the same monitor. */
-		if (gdk_display_get_monitor_at_window(Plugin::display, window) != currMonitor)
-			onScreen = false;
-
-		if (mMonitor != currMonitor)
-		{
-			if (mMonitor != NULL)
-				monitorChanged = true;
-			mMonitor = currMonitor;
-		}
-		else
-			monitorChanged = false;
-	}
-
-	bool onTasklist = !(mState & WnckWindowState::WNCK_WINDOW_STATE_SKIP_TASKLIST);
+	// Check if window should be on tasklist
+	// In Wayland, we don't have SKIP_TASKLIST flag exposed through the protocol
+	// For now, assume all windows should be shown
+	bool onTasklist = true;
 
 	if (onWorkspace && onTasklist && onScreen)
 	{
 		getInGroup();
-		if (monitorChanged)
-			Wnck::setActiveWindow();
 	}
 	else
 		leaveGroup();

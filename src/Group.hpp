@@ -17,11 +17,12 @@
 #include "GroupMenu.hpp"
 #include "GroupWindow.hpp"
 #include "Helpers.hpp"
+#include "LifecycleGuard.hpp"
 #include "State.tpp"
 
 class GroupWindow;
 
-class Group
+class Group : public LifecycleGuard
 {
   public:
 	enum Style
@@ -34,6 +35,7 @@ class Group
 	};
 
 	Group(AppInfo* appInfo, bool pinned);
+	~Group();
 
 	void add(GroupWindow* window);
 	void remove(GroupWindow* window);
@@ -75,12 +77,18 @@ class Group
 	bool mSMany;
 	bool mSHover;
 	bool mSSuper;
-	uint mTolerablePointerDistance;
+	uint mHoverCountdown; // Countdown in milliseconds before hiding menu
 
 	LogicalState<uint> mWindowsCount;
 
 	AppInfo* mAppInfo;
 	Store::List<GroupWindow*> mWindows;
+
+	// TODO: Window selection tracking needs review
+	// Index into mWindows pointing to "most recent" window, but tracking is incomplete.
+	// Only updated on Wayland ACTIVATED events (see onWindowActivate), which may not
+	// capture all user interactions. May result in wrong window being selected for
+	// activation, context menus, and other operations on multi-window groups.
 	uint mTopWindowIndex;
 
 	void setTopWindow(GroupWindow* groupWindow);
@@ -89,6 +97,17 @@ class Group
 
 	Help::Gtk::Timeout mLeaveTimeout;
 	Help::Gtk::Timeout mMenuShowTimeout;
+
+	// Screenshot capture coordination
+	uint mPendingCaptures;          // Number of captures still in progress
+	bool mWaitingForCaptures;       // True while waiting for captures before showing popup
+	Help::Gtk::Timeout mCaptureTimeout;  // 600ms fallback timeout
+	Help::Gtk::Timeout mLiveRefreshTimer;  // Live thumbnail refresh timer
+	void onCaptureComplete();       // Called by GroupMenuItem when capture finishes
+	void showPopupNow();            // Actually show the popup
+	void cancelPendingCaptures();   // Cancel all pending captures
+	void startLiveRefresh();        // Start live thumbnail updates
+	void stopLiveRefresh();         // Stop live thumbnail updates
 };
 
 #endif

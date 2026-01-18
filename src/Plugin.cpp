@@ -7,6 +7,8 @@
 #include "Plugin.hpp"
 
 #include "Helpers.hpp"
+#include <wayland-client.h>
+#include <glib-unix.h>
 
 /* the website url */
 #define PLUGIN_WEBSITE "https://github.com/nsz32/docklike-plugin"
@@ -20,6 +22,7 @@ namespace Plugin
 
 	void init(XfcePanelPlugin* xfPlugin)
 	{
+		DL_INIT("starting");
 		xfce_textdomain(GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, NULL);
 
 		mXfPlugin = xfPlugin;
@@ -31,9 +34,29 @@ namespace Plugin
 		Settings::init();
 		AppInfos::init();
 		Dock::init();
-		Wnck::init();
+		WaylandWnck::init();
 		Theme::init();
-		Hotkeys::init();
+		// Hotkeys::init(); // Disabled - X11 only, not compatible with Wayland
+
+		// Integrate Wayland fd into GLib event loop
+		int wayland_fd = WaylandWnck::getDisplayFd();
+		if (wayland_fd >= 0) {
+			g_unix_fd_add_full(G_PRIORITY_DEFAULT, wayland_fd, G_IO_IN,
+				+[](gint fd, GIOCondition condition, gpointer data) -> gboolean {
+					// Read events from Wayland and dispatch
+					if (condition & G_IO_IN) {
+						wl_display* display = (wl_display*)data;
+						if (wl_display_prepare_read(display) == 0) {
+							wl_display_read_events(display);
+							wl_display_dispatch_pending(display);
+						} else {
+							wl_display_dispatch_pending(display);
+						}
+						wl_display_flush(display);
+					}
+					return TRUE; // Keep watching
+				}, (void*)WaylandWnck::display, NULL);
+		}
 
 		//--------------------------------------------------
 
@@ -68,6 +91,8 @@ namespace Plugin
 				Plugin::aboutDialog();
 			}),
 			NULL);
+
+		DL_INIT("completed");
 	}
 
 	void getPointerPosition(gint* x, gint* y)
@@ -124,6 +149,6 @@ namespace Plugin
 
 extern "C" void construct(XfcePanelPlugin* xfPlugin)
 {
-	// xfce_textdomain(GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, "UTF-8");
+	DL_INIT("entry point");
 	Plugin::init(xfPlugin);
 }

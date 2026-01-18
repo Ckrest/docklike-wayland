@@ -80,7 +80,7 @@ namespace SettingsDialog
 		g_signal_connect(onlyDisplayVisible, "toggled",
 			G_CALLBACK(+[](GtkToggleButton* onlyDisplayVisible) {
 				Settings::onlyDisplayVisible.set(gtk_toggle_button_get_active(onlyDisplayVisible));
-				Wnck::setVisibleGroups();
+				WaylandWnck::setVisibleGroups();
 			}),
 			NULL);
 
@@ -89,7 +89,7 @@ namespace SettingsDialog
 		g_signal_connect(onlyDisplayScreen, "toggled",
 			G_CALLBACK(+[](GtkToggleButton* onlyDisplayScreen) {
 				Settings::onlyDisplayScreen.set(gtk_toggle_button_get_active(onlyDisplayScreen));
-				Wnck::setVisibleGroups();
+				WaylandWnck::setVisibleGroups();
 			}),
 			NULL);
 
@@ -116,7 +116,7 @@ namespace SettingsDialog
 		// =====================================================================
 
 		GObject* indicatorColor = gtk_builder_get_object(builder, "cp_indicatorColor");
-		std::cout << "COLOR :" << gdk_rgba_to_string(Settings::indicatorColor) << std::endl;
+		DL_SETTINGS("indicatorColor=%s", gdk_rgba_to_string(Settings::indicatorColor));
 		gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(indicatorColor), Settings::indicatorColor);
 		g_signal_connect(indicatorColor, "color-set",
 			G_CALLBACK(+[](GtkColorButton* indicatorColor, GtkWidget* g) {

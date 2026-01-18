@@ -2,13 +2,14 @@
  * Docklike Taskbar - A modern, minimalist taskbar for XFCE
  * Copyright (c) 2019-2020 Nicolas Szabo <nszabo@vivaldi.net>
  * gnu.org/licenses/gpl-3.0
+ *
+ * Modified for Wayland support using wlr-foreign-toplevel protocol
  */
 
 #ifndef PLUGIN_HPP
 #define PLUGIN_HPP
 
 #include <gtk/gtk.h>
-#include <libwnck/libwnck.h>
 
 #include <iostream>
 #include <string>
@@ -19,6 +20,7 @@
 #include "Settings.hpp"
 #include "SettingsDialog.hpp"
 #include "Theme.hpp"
+#include "WaylandWnck.hpp"
 
 extern "C"
 {

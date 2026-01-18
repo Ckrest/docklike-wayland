@@ -108,7 +108,12 @@ namespace Store
 
 		void pop(V v) { mList.remove(v); }
 
-		V get(uint index) { return *std::next(mList.begin(), index); }
+		V get(uint index) {
+			if (index >= mList.size()) {
+				return NULL;
+			}
+			return *std::next(mList.begin(), index);
+		}
 
 		uint getIndex(V v)
 		{
@@ -118,7 +123,9 @@ namespace Store
 
 		void forEach(std::function<void(V)> funct)
 		{
-			std::for_each(mList.begin(), mList.end(), funct);
+			// Copy list to allow safe modification during iteration
+			std::list<V> copy = mList;
+			std::for_each(copy.begin(), copy.end(), funct);
 		}
 
 		V findIf(std::function<bool(V)> pred)

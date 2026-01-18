@@ -4,8 +4,23 @@
  * gnu.org/licenses/gpl-3.0
  */
 
+/*
+ * CLICK HANDLER LOCATIONS:
+ *
+ * Icon click events are handled through GTK signal callbacks:
+ * - Signal connections: Lines ~79-104 (button-press-event, button-release-event)
+ * - onButtonPress():   Lines ~763+ (handles right-click context menus)
+ * - onButtonRelease(): Lines ~787+ (handles left/middle clicks - THIS IS THE MAIN HANDLER)
+ *
+ * When you click a pinned icon:
+ * - Line ~795: Launches app if pinned with no windows open
+ * - Line ~803: Activates window if one exists but inactive
+ * - Line ~799: Minimizes window if already active
+ */
+
 #include "Group.hpp"
 
+#include "CaptureManager.hpp"
 #include "Dock.hpp"
 #include "GroupMenu.hpp"
 
@@ -14,9 +29,13 @@ static GtkTargetList* targetList = gtk_target_list_new(entries, 1);
 
 Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 {
+	DL_GROUP("creating app=%s pinned=%d", appInfo ? appInfo->name.c_str() : "(null)", pinned);
 	mButton = gtk_button_new();
 	gtk_style_context_add_class(gtk_widget_get_style_context(mButton), "group");
 	gtk_style_context_add_class(gtk_widget_get_style_context(mButton), "flat");
+
+	// Prevent button from accepting keyboard focus (fixes dotted line visual bug after drag)
+	gtk_widget_set_can_focus(mButton, FALSE);
 
 	mIconPixbuf = NULL;
 
@@ -28,13 +47,17 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 
 	mSFocus = mSOpened = mSMany = mSHover = mSSuper = false;
 
+	// Screenshot capture coordination
+	mPendingCaptures = 0;
+	mWaitingForCaptures = false;
+
 	//--------------------------------------------------
 
 	mWindowsCount.setup(
 		0, [this]() -> uint {
 			uint count = 0;
 			mWindows.findIf([&count](GroupWindow* e) -> bool {
-				if (!e->getState(WnckWindowState::WNCK_WINDOW_STATE_SKIP_TASKLIST))
+				if (!e->getState(WaylandWnck::WNCK_WINDOW_STATE_SKIP_TASKLIST))
 				{
 				++count;
 				if (count == 2) return true;
@@ -45,23 +68,85 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 		return count; },
 		[this](uint windowsCount) -> void { updateStyle(); });
 
-	mLeaveTimeout.setup(40, [this]() {
-		uint distance = mGroupMenu.getPointerDistance();
-
-		if (distance >= mTolerablePointerDistance)
+	// Simple countdown timer: tick every 10ms, hide menu when countdown reaches 0
+	mLeaveTimeout.setup(10, [this]() {
+		if (!this->isValid()) {
+			DL_WARN("timer on invalid Group: mLeaveTimeout");
+			return false;
+		}
+		if (mHoverCountdown <= 10)
 		{
 			onMouseLeave();
 			return false;
 		}
 
-		mTolerablePointerDistance -= 10;
-
+		mHoverCountdown -= 10;
 		return true;
 	});
 
 	mMenuShowTimeout.setup(90, [this]() {
+		if (!this->isValid()) {
+			DL_WARN("timer on invalid Group: mMenuShowTimeout");
+			return false;
+		}
+		// Don't show hover panel if a right-click menu is currently active
+		GList* attachedMenus = gtk_menu_get_for_attach_widget(mButton);
+		if (attachedMenus != NULL)
+		{
+			// Check if any attached menu is currently visible
+			for (GList* l = attachedMenus; l != NULL; l = l->next)
+			{
+				if (gtk_widget_get_visible(GTK_WIDGET(l->data)))
+					return false;
+			}
+		}
+
 		onMouseEnter();
 		return false;
+	});
+
+	// 600ms timeout fallback for screenshot capture
+	mCaptureTimeout.setup(600, [this]() {
+		if (!this->isValid()) {
+			DL_WARN("timer on invalid Group: mCaptureTimeout");
+			return false;
+		}
+		if (mWaitingForCaptures)
+		{
+			// Timeout expired - show popup even if screenshots aren't ready
+			showPopupNow();
+		}
+		return false;
+	});
+
+	// Live thumbnail refresh timer (~30 FPS)
+	mLiveRefreshTimer.setup(33, [this]() {
+		if (!this->isValid()) {
+			DL_WARN("timer on invalid Group: mLiveRefreshTimer");
+			return false;
+		}
+		if (!mGroupMenu.mVisible)
+			return false;
+
+		// Trigger fresh capture for all windows with Low priority
+		// Low priority captures are dropped if the queue is busy
+		mWindows.forEach([](GroupWindow* window) -> void {
+			if (window && window->isValid() && window->mGroupMenuItem) {
+				CaptureManager::instance().requestCapture(
+					window, 320, 180,
+					[window](GdkPixbuf* pixbuf) {
+						if (window->isValid() && pixbuf && window->mGroupMenuItem) {
+							gtk_image_set_from_pixbuf(window->mGroupMenuItem->mPreviewImage, pixbuf);
+							g_object_unref(pixbuf);
+						} else if (pixbuf) {
+							g_object_unref(pixbuf);
+						}
+					},
+					CaptureManager::Priority::Low
+				);
+			}
+		});
+		return true;
 	});
 
 	//--------------------------------------------------
@@ -88,7 +173,13 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 		G_CALLBACK(+[](GtkWidget* widget, GdkEventButton* event, Group* me) {
 			if (event->button != 1 && event->button != 2)
 				return false;
-			me->onButtonRelease(event);
+
+			// Only trigger click if mouse is still over the button
+			int width = gtk_widget_get_allocated_width(widget);
+			int height = gtk_widget_get_allocated_height(widget);
+			if (event->x >= 0 && event->x < width && event->y >= 0 && event->y < height) {
+				me->onButtonRelease(event);
+			}
 			return true;
 		}),
 		this);
@@ -128,6 +219,23 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 	g_signal_connect(G_OBJECT(mButton), "drag-data-received",
 		G_CALLBACK(+[](GtkWidget* widget, GdkDragContext* context, gint x, gint y, GtkSelectionData* data, guint info, guint time, Group* me) {
 			me->onDragDataReceived(context, x, y, data, info, time);
+		}),
+		this);
+
+	g_signal_connect(G_OBJECT(mButton), "drag-end",
+		G_CALLBACK(+[](GtkWidget* widget, GdkDragContext* context, Group* me) {
+			// Always clean up the drop class when drag ends, regardless of success/failure
+			GtkStyleContext* ctx = gtk_widget_get_style_context(me->mButton);
+			gtk_style_context_remove_class(ctx, "drop");
+		}),
+		this);
+
+	g_signal_connect(G_OBJECT(mButton), "drag-failed",
+		G_CALLBACK(+[](GtkWidget* widget, GdkDragContext* context, GtkDragResult result, Group* me) -> gboolean {
+			// Clean up drop class on failed drags too
+			GtkStyleContext* ctx = gtk_widget_get_style_context(me->mButton);
+			gtk_style_context_remove_class(ctx, "drop");
+			return false;
 		}),
 		this);
 
@@ -196,16 +304,54 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 	updateStyle();
 }
 
+Group::~Group()
+{
+	markDestroying();
+	DL_GROUP("destroying app=%s", mAppInfo ? mAppInfo->name.c_str() : "(null)");
+
+	// CRITICAL: Stop all timers to prevent use-after-free crashes
+	// Timer callbacks store raw 'this' pointers that become dangling after destruction
+	mLeaveTimeout.stop();
+	mMenuShowTimeout.stop();
+	mCaptureTimeout.stop();
+	mLiveRefreshTimer.stop();
+
+	// Clean up GTK widget
+	if (mButton != nullptr && GTK_IS_WIDGET(mButton))
+	{
+		gtk_widget_destroy(mButton);
+		mButton = nullptr;
+	}
+
+	// Clean up pixbuf
+	if (mIconPixbuf != nullptr)
+	{
+		g_object_unref(mIconPixbuf);
+		mIconPixbuf = nullptr;
+	}
+	markDestroyed();
+}
+
 void Group::add(GroupWindow* window)
 {
+	DL_GROUP("window joining '%s'", mAppInfo ? mAppInfo->name.c_str() : "(null)");
+
 	mWindows.push(window);
 	mWindowsCount.updateState();
 
+	DL_GROUP("window joined '%s', count=%d",
+		mAppInfo ? mAppInfo->name.c_str() : "(null)", (int)mWindowsCount);
+
 	mGroupMenu.add(window->mGroupMenuItem);
+
+	// Stop pending panel show and hide current panel when window is added
+	// This handles the case where user clicks to launch while already hovering
+	mMenuShowTimeout.stop();
+	if (mGroupMenu.mVisible)
+		mGroupMenu.hide();
 
 	if (mWindowsCount == 1 && !mPinned)
 	{
-		std::cout << "REORDER OK:" << 0 << std::endl;
 		gtk_box_reorder_child(GTK_BOX(Dock::mBox), GTK_WIDGET(mButton), -1);
 	}
 }
@@ -214,6 +360,9 @@ void Group::remove(GroupWindow* window)
 {
 	mWindows.pop(window);
 	mWindowsCount.updateState();
+
+	DL_GROUP("window left '%s', count=%d",
+		mAppInfo ? mAppInfo->name.c_str() : "(null)", (int)mWindowsCount);
 
 	mGroupMenu.remove(window->mGroupMenuItem);
 
@@ -227,13 +376,11 @@ void Group::activate(guint32 timestamp)
 	if (mWindowsCount == 0)
 		return;
 
+	// TODO: Window selection order needs review
+	// Currently uses mTopWindowIndex which is updated via onWindowActivate()
+	// May not properly track "most recently used" in all scenarios
+	// Consider: explicit MRU list, or tracking last interaction timestamp
 	GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
-
-	mWindows.forEach([&timestamp, &groupWindow](GroupWindow* w) -> void {
-		if (w != groupWindow)
-			w->activate(timestamp);
-	});
-
 	groupWindow->activate(timestamp);
 }
 
@@ -262,8 +409,8 @@ void Group::scrollWindows(guint32 timestamp, GdkScrollDirection direction)
 void Group::closeAll()
 {
 	mWindows.forEach([](GroupWindow* w) -> void {
-		if (!w->getState(WNCK_WINDOW_STATE_SKIP_TASKLIST))
-			Wnck::close(w, 0);
+		if (!w->getState(WaylandWnck::WNCK_WINDOW_STATE_SKIP_TASKLIST))
+			WaylandWnck::close(w, 0);
 	});
 }
 
@@ -620,30 +767,121 @@ void Group::onDraw(cairo_t* cr)
 
 void Group::onMouseEnter()
 {
+	DL_HOVER("app=%s windows=%d", mAppInfo ? mAppInfo->name.c_str() : "(null)", (int)mWindowsCount);
 	mLeaveTimeout.stop();
 
+	// Force hide all other menus when opening a new one
 	Dock::mGroups.forEach([this](std::pair<AppInfo*, Group*> g) -> void {
 		if (&(g.second->mGroupMenu) != &(this->mGroupMenu))
-			g.second->mGroupMenu.mGroup->onMouseLeave();
+		{
+			g.second->mLeaveTimeout.stop();
+			g.second->mCaptureTimeout.stop();
+			g.second->mLiveRefreshTimer.stop();
+			g.second->mWaitingForCaptures = false;
+			g.second->setStyle(Style::Hover, false);
+			g.second->mGroupMenu.hide();
+		}
 	});
 
-	mGroupMenu.popup();
+	// Count windows that need screenshots
+	mPendingCaptures = 0;
+	mWindows.forEach([this](GroupWindow* window) -> void {
+		if (window->mGroupMenuItem)
+			mPendingCaptures++;
+	});
+
+	// If no windows, nothing to show
+	if (mPendingCaptures == 0)
+		return;
+
+	// Start waiting for captures
+	mWaitingForCaptures = true;
+	mCaptureTimeout.start();
+
+	// Start async screenshot capture for all windows
+	mWindows.forEach([](GroupWindow* window) -> void {
+		if (window->mGroupMenuItem)
+			window->mGroupMenuItem->captureWindowThumbnail();
+	});
 
 	this->setStyle(Style::Hover, true);
 }
 
+void Group::onCaptureComplete()
+{
+	if (!mWaitingForCaptures)
+		return;
+
+	if (mPendingCaptures > 0)
+		mPendingCaptures--;
+
+	// All captures done - show popup
+	if (mPendingCaptures == 0)
+	{
+		mCaptureTimeout.stop();
+		showPopupNow();
+	}
+}
+
+void Group::showPopupNow()
+{
+	DL_HOVER("showing popup app=%s", mAppInfo ? mAppInfo->name.c_str() : "(null)");
+
+	if (!mWaitingForCaptures)
+		return;
+
+	mWaitingForCaptures = false;
+	mCaptureTimeout.stop();
+
+	// Using gtk-layer-shell for Wayland compatibility
+	mGroupMenu.popup();
+
+	// Start live thumbnail refresh
+	startLiveRefresh();
+}
+
+void Group::startLiveRefresh()
+{
+	mLiveRefreshTimer.start();
+}
+
+void Group::stopLiveRefresh()
+{
+	mLiveRefreshTimer.stop();
+}
+
+void Group::cancelPendingCaptures()
+{
+	mWaitingForCaptures = false;
+	mPendingCaptures = 0;
+	mCaptureTimeout.stop();
+
+	// Cancel pending captures for all windows in this group
+	mWindows.forEach([](GroupWindow* window) -> void {
+		if (window && window->isValid()) {
+			CaptureManager::instance().cancelRequests(window);
+		}
+	});
+}
+
 void Group::onMouseLeave()
 {
-	if (!mGroupMenu.mMouseHover)
-	{
-		this->setStyle(Style::Hover, false);
-		mGroupMenu.hide();
-	}
+	DL_HOVER("app=%s", mAppInfo ? mAppInfo->name.c_str() : "(null)");
+
+	// Cancel any pending screenshot captures
+	cancelPendingCaptures();
+
+	// Stop live thumbnail refresh
+	stopLiveRefresh();
+
+	// Timer has expired, hide the menu
+	this->setStyle(Style::Hover, false);
+	mGroupMenu.hide();
 }
 
 void Group::setMouseLeaveTimeout()
 {
-	mTolerablePointerDistance = 200;
+	mHoverCountdown = 90; // Reset to 90ms
 	mLeaveTimeout.start();
 }
 
@@ -687,7 +925,7 @@ void Group::electNewTopWindow()
 			newTopWindow = mWindows.get(0);
 		else
 		{
-			newTopWindow = Wnck::mGroupWindows.findIf([this](std::pair<gulong, GroupWindow*> e) -> bool {
+			newTopWindow = WaylandWnck::mGroupWindows.findIf([this](std::pair<const void*, GroupWindow*> e) -> bool {
 				if (e.second->mGroup == this)
 					return true;
 				return false;
@@ -700,11 +938,16 @@ void Group::electNewTopWindow()
 
 void Group::onWindowActivate(GroupWindow* groupWindow)
 {
-	if (!groupWindow->getState(WNCK_WINDOW_STATE_SKIP_TASKLIST))
+	if (!groupWindow->getState(WaylandWnck::WNCK_WINDOW_STATE_SKIP_TASKLIST))
 	{
 		mActive = true;
 		setStyle(Style::Focus, true);
 
+		// TODO: Window selection order tracking
+		// This updates mTopWindowIndex to track "most recent" window, but only
+		// triggers on Wayland ACTIVATED state events. Some user interactions may
+		// not generate these events, leading to stale window selection.
+		// Possible improvements: track timestamps, implement proper MRU queue
 		setTopWindow(groupWindow);
 	}
 }
@@ -721,14 +964,19 @@ void Group::onButtonPress(GdkEventButton* event)
 {
 	if (event->button == 3)
 	{
-		GroupWindow* win = Wnck::mGroupWindows.findIf([this](std::pair<gulong, GroupWindow*> e) -> bool {
-			return (e.second->mGroupAssociated && e.second->mGroup == this);
-		});
+		// TODO: Window selection order needs review
+		// Right-click menu operates on mTopWindowIndex which may not always be
+		// the actual "most recently used" window. The index is only updated when
+		// windows receive Wayland activation events, which may not capture all
+		// user interactions (e.g., clicking inside a window vs taskbar clicks)
+		GroupWindow* win = NULL;
+		if (mWindowsCount > 0)
+			win = mWindows.get(mTopWindowIndex);
 
 		if (win == NULL && !mPinned)
 			return;
 
-		GtkWidget* menu = Wnck::buildActionMenu(win, this);
+		GtkWidget* menu = WaylandWnck::buildActionMenu(win, this);
 
 		xfce_panel_plugin_register_menu(Plugin::mXfPlugin, GTK_MENU(menu));
 		gtk_menu_attach_to_widget(GTK_MENU(menu), GTK_WIDGET(mButton), NULL);
@@ -740,7 +988,7 @@ void Group::onButtonRelease(GdkEventButton* event)
 {
 	if (event->button == 2)
 	{
-		closeAll();
+		mAppInfo->launch();
 	}
 	else if (event->state & GDK_SHIFT_MASK || (mPinned && mWindowsCount == 0))
 	{
@@ -758,26 +1006,36 @@ void Group::onButtonRelease(GdkEventButton* event)
 
 bool Group::onDragMotion(GtkWidget* widget, GdkDragContext* context, int x, int y, guint time)
 {
-	GdkModifierType mask;
-	GdkDevice* device = gdk_drag_context_get_device(context);
+	// Note: Don't check for GDK_CONTROL_MASK here! Users naturally keep holding Ctrl while dragging.
+	// The Ctrl key is only needed to INITIATE the drag (see button-press-event handler).
 
-	gdk_window_get_device_position(gtk_widget_get_window(widget), device, NULL, NULL, &mask);
-	if (mask & GDK_CONTROL_MASK)
-		gtk_drag_cancel(context);
+	// CSS "drop" class cleanup is handled by:
+	// - onDragLeave(): When mouse leaves this icon
+	// - onDragDataReceived(): When drop completes on this icon
+	// - drag-end signal: When drag operation ends (catches cancellations/failures)
+	// - drag-failed signal: Backup for explicit failures
 
 	GList* tmp_list = gdk_drag_context_list_targets(context);
 	if (tmp_list != NULL)
 	{
-		char* name = gdk_atom_name(GDK_POINTER_TO_ATOM(tmp_list->data));
-		std::string target = name;
-		g_free(name);
+		// Search for our custom target in the list (it might not be first!)
+		bool found_docklike_target = false;
+		for (GList* l = tmp_list; l != NULL; l = l->next) {
+			char* name = gdk_atom_name(GDK_POINTER_TO_ATOM(l->data));
+			if (strcmp(name, "application/docklike_group") == 0) {
+				found_docklike_target = true;
+				g_free(name);
+				break;
+			}
+			g_free(name);
+		}
 
-		if (target != "application/docklike_group")
+		if (!found_docklike_target)
 		{
+			// Not a docklike icon being dragged, might be a file or something else
 			if (mWindowsCount > 0)
 			{
 				GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
-
 				groupWindow->activate(time);
 
 				if (!mGroupMenu.mVisible)
@@ -816,6 +1074,12 @@ void Group::onDragDataReceived(const GdkDragContext* context, int x, int y, cons
 
 	Group* source = (Group*)gtk_selection_data_get_data(selectionData);
 	Dock::moveButton(source, this);
+
+	// Clean up the drop class after the drop completes
+	gtk_style_context_remove_class(gtk_widget_get_style_context(mButton), "drop");
 }
 
-void Group::onDragBegin(GdkDragContext* context) { gtk_drag_set_icon_name(context, mAppInfo->icon.c_str(), 0, 0); }
+void Group::onDragBegin(GdkDragContext* context)
+{
+	gtk_drag_set_icon_name(context, mAppInfo->icon.c_str(), 0, 0);
+}

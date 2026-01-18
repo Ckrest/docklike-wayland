@@ -14,12 +14,9 @@ namespace Dock
 	int mPanelSize;
 	int mIconSize;
 
-	void onWnckWindowOpened(WnckWindow* wnckWindow);
-	void onWnckWindowClosed(WnckWindow* wnckWindow);
-	void onWnckWindowActivate(WnckWindow* wnckWindow);
-
 	void init()
 	{
+		DL_INIT("loading pinned groups");
 		mBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 		gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(mBox)), "stld");
 		gtk_widget_show(mBox);
@@ -45,10 +42,15 @@ namespace Dock
 		Group* group = mGroups.get(appInfo);
 		if (group == NULL)
 		{
+			DL_GROUP("CREATING NEW group for '%s'", appInfo ? appInfo->name.c_str() : "(null)");
 			group = new Group(appInfo, false);
 			mGroups.push(appInfo, group);
 
 			gtk_container_add(GTK_CONTAINER(mBox), GTK_WIDGET(group->mButton));
+		}
+		else
+		{
+			DL_GROUP("REUSING existing group for '%s'", appInfo ? appInfo->name.c_str() : "(null)");
 		}
 
 		return group;
@@ -159,8 +161,7 @@ namespace Dock
 				mIconSize = mPanelSize * 0.8;
 		}
 
-		std::cout << "mPanelSize:" << mPanelSize << std::endl;
-		std::cout << "mIconSize:" << mIconSize << std::endl;
+		DL_INIT("size=%d icon=%d", mPanelSize, mIconSize);
 
 		mGroups.forEach([](std::pair<AppInfo*, Group*> g) -> void { g.second->resize(); });
 	}
