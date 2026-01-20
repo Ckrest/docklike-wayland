@@ -14,6 +14,7 @@ libdocklike_la_SOURCES =							\
 		GroupMenuItem.cpp GroupMenuItem.hpp			\
 		GroupWindow.cpp GroupWindow.hpp				\
 		Helpers.cpp Helpers.hpp						\
+		HoverManager.cpp HoverManager.hpp			\
 		Plugin.cpp Plugin.hpp						\
 		Dock.cpp Dock.hpp							\
 		WaylandWnck.cpp WaylandWnck.hpp				\

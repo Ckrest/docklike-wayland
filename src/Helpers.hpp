@@ -71,6 +71,18 @@
 #define DL_TRACE() \
 	do { if (DL_LOG_TRACE) g_message("[docklike] TRACE %s", __func__); } while(0)
 
+// =============================================================================
+// Narrative capture logging - tells the story of each capture
+// =============================================================================
+// Format: [CAP #id] STAGE: message
+// This makes it easy to follow a single capture through its lifecycle
+#define CAP_LOG(id, stage, fmt, ...) \
+	g_message("[docklike] [CAP #%u] %s: " fmt, (id), (stage), ##__VA_ARGS__)
+
+// Batch logging for HoverManager
+#define BATCH_LOG(fmt, ...) \
+	g_message("[docklike] [BATCH] " fmt, ##__VA_ARGS__)
+
 namespace Help
 {
 	namespace String

@@ -23,6 +23,7 @@
 #include "CaptureManager.hpp"
 #include "Dock.hpp"
 #include "GroupMenu.hpp"
+#include "HoverManager.hpp"
 
 static GtkTargetEntry entries[1] = {{(gchar*)"application/docklike_group", 0, 0}};
 static GtkTargetList* targetList = gtk_target_list_new(entries, 1);
@@ -47,9 +48,8 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 
 	mSFocus = mSOpened = mSMany = mSHover = mSSuper = false;
 
-	// Screenshot capture coordination
-	mPendingCaptures = 0;
-	mWaitingForCaptures = false;
+	// Create hover state machine
+	mHoverManager = new HoverManager(this);
 
 	//--------------------------------------------------
 
@@ -67,87 +67,6 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 
 		return count; },
 		[this](uint windowsCount) -> void { updateStyle(); });
-
-	// Simple countdown timer: tick every 10ms, hide menu when countdown reaches 0
-	mLeaveTimeout.setup(10, [this]() {
-		if (!this->isValid()) {
-			DL_WARN("timer on invalid Group: mLeaveTimeout");
-			return false;
-		}
-		if (mHoverCountdown <= 10)
-		{
-			onMouseLeave();
-			return false;
-		}
-
-		mHoverCountdown -= 10;
-		return true;
-	});
-
-	mMenuShowTimeout.setup(90, [this]() {
-		if (!this->isValid()) {
-			DL_WARN("timer on invalid Group: mMenuShowTimeout");
-			return false;
-		}
-		// Don't show hover panel if a right-click menu is currently active
-		GList* attachedMenus = gtk_menu_get_for_attach_widget(mButton);
-		if (attachedMenus != NULL)
-		{
-			// Check if any attached menu is currently visible
-			for (GList* l = attachedMenus; l != NULL; l = l->next)
-			{
-				if (gtk_widget_get_visible(GTK_WIDGET(l->data)))
-					return false;
-			}
-		}
-
-		onMouseEnter();
-		return false;
-	});
-
-	// 600ms timeout fallback for screenshot capture
-	mCaptureTimeout.setup(600, [this]() {
-		if (!this->isValid()) {
-			DL_WARN("timer on invalid Group: mCaptureTimeout");
-			return false;
-		}
-		if (mWaitingForCaptures)
-		{
-			// Timeout expired - show popup even if screenshots aren't ready
-			showPopupNow();
-		}
-		return false;
-	});
-
-	// Live thumbnail refresh timer (~30 FPS)
-	mLiveRefreshTimer.setup(33, [this]() {
-		if (!this->isValid()) {
-			DL_WARN("timer on invalid Group: mLiveRefreshTimer");
-			return false;
-		}
-		if (!mGroupMenu.mVisible)
-			return false;
-
-		// Trigger fresh capture for all windows with Low priority
-		// Low priority captures are dropped if the queue is busy
-		mWindows.forEach([](GroupWindow* window) -> void {
-			if (window && window->isValid() && window->mGroupMenuItem) {
-				CaptureManager::instance().requestCapture(
-					window, 320, 180,
-					[window](GdkPixbuf* pixbuf) {
-						if (window->isValid() && pixbuf && window->mGroupMenuItem) {
-							gtk_image_set_from_pixbuf(window->mGroupMenuItem->mPreviewImage, pixbuf);
-							g_object_unref(pixbuf);
-						} else if (pixbuf) {
-							g_object_unref(pixbuf);
-						}
-					},
-					CaptureManager::Priority::Low
-				);
-			}
-		});
-		return true;
-	});
 
 	//--------------------------------------------------
 
@@ -241,9 +160,8 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 
 	g_signal_connect(G_OBJECT(mButton), "enter-notify-event",
 		G_CALLBACK(+[](GtkWidget* widget, GdkEventCrossing* event, Group* me) {
-			me->setStyle(Style::Hover, true);
-			me->mLeaveTimeout.stop();
-			me->mMenuShowTimeout.start();
+			// Delegate to HoverManager state machine
+			me->mHoverManager->onButtonEnter();
 			return false;
 		}),
 		this);
@@ -251,12 +169,8 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 	g_signal_connect(
 		G_OBJECT(mButton), "leave-notify-event",
 		G_CALLBACK(+[](GtkWidget* widget, GdkEventCrossing* event, Group* me) {
-			me->setStyle(Style::Hover, false);
-			me->mMenuShowTimeout.stop();
-			if (me->mPinned && me->mWindowsCount == 0)
-				me->onMouseLeave();
-			else
-				me->setMouseLeaveTimeout();
+			// Delegate to HoverManager state machine
+			me->mHoverManager->onButtonLeave();
 			return true;
 		}),
 		this);
@@ -309,12 +223,11 @@ Group::~Group()
 	markDestroying();
 	DL_GROUP("destroying app=%s", mAppInfo ? mAppInfo->name.c_str() : "(null)");
 
-	// CRITICAL: Stop all timers to prevent use-after-free crashes
-	// Timer callbacks store raw 'this' pointers that become dangling after destruction
-	mLeaveTimeout.stop();
-	mMenuShowTimeout.stop();
-	mCaptureTimeout.stop();
-	mLiveRefreshTimer.stop();
+	// Clean up HoverManager (stops all its timers)
+	if (mHoverManager) {
+		delete mHoverManager;
+		mHoverManager = nullptr;
+	}
 
 	// Clean up GTK widget
 	if (mButton != nullptr && GTK_IS_WIDGET(mButton))
@@ -346,9 +259,9 @@ void Group::add(GroupWindow* window)
 
 	// Stop pending panel show and hide current panel when window is added
 	// This handles the case where user clicks to launch while already hovering
-	mMenuShowTimeout.stop();
-	if (mGroupMenu.mVisible)
-		mGroupMenu.hide();
+	if (mHoverManager) {
+		mHoverManager->forceClose();
+	}
 
 	if (mWindowsCount == 1 && !mPinned)
 	{
@@ -765,126 +678,6 @@ void Group::onDraw(cairo_t* cr)
 	}
 }
 
-void Group::onMouseEnter()
-{
-	DL_HOVER("app=%s windows=%d", mAppInfo ? mAppInfo->name.c_str() : "(null)", (int)mWindowsCount);
-	mLeaveTimeout.stop();
-
-	// Force hide all other menus when opening a new one
-	Dock::mGroups.forEach([this](std::pair<AppInfo*, Group*> g) -> void {
-		if (&(g.second->mGroupMenu) != &(this->mGroupMenu))
-		{
-			g.second->mLeaveTimeout.stop();
-			g.second->mCaptureTimeout.stop();
-			g.second->mLiveRefreshTimer.stop();
-			g.second->mWaitingForCaptures = false;
-			g.second->setStyle(Style::Hover, false);
-			g.second->mGroupMenu.hide();
-		}
-	});
-
-	// Count windows that need screenshots
-	mPendingCaptures = 0;
-	mWindows.forEach([this](GroupWindow* window) -> void {
-		if (window->mGroupMenuItem)
-			mPendingCaptures++;
-	});
-
-	// If no windows, nothing to show
-	if (mPendingCaptures == 0)
-		return;
-
-	// Start waiting for captures
-	mWaitingForCaptures = true;
-	mCaptureTimeout.start();
-
-	// Start async screenshot capture for all windows
-	mWindows.forEach([](GroupWindow* window) -> void {
-		if (window->mGroupMenuItem)
-			window->mGroupMenuItem->captureWindowThumbnail();
-	});
-
-	this->setStyle(Style::Hover, true);
-}
-
-void Group::onCaptureComplete()
-{
-	if (!mWaitingForCaptures)
-		return;
-
-	if (mPendingCaptures > 0)
-		mPendingCaptures--;
-
-	// All captures done - show popup
-	if (mPendingCaptures == 0)
-	{
-		mCaptureTimeout.stop();
-		showPopupNow();
-	}
-}
-
-void Group::showPopupNow()
-{
-	DL_HOVER("showing popup app=%s", mAppInfo ? mAppInfo->name.c_str() : "(null)");
-
-	if (!mWaitingForCaptures)
-		return;
-
-	mWaitingForCaptures = false;
-	mCaptureTimeout.stop();
-
-	// Using gtk-layer-shell for Wayland compatibility
-	mGroupMenu.popup();
-
-	// Start live thumbnail refresh
-	startLiveRefresh();
-}
-
-void Group::startLiveRefresh()
-{
-	mLiveRefreshTimer.start();
-}
-
-void Group::stopLiveRefresh()
-{
-	mLiveRefreshTimer.stop();
-}
-
-void Group::cancelPendingCaptures()
-{
-	mWaitingForCaptures = false;
-	mPendingCaptures = 0;
-	mCaptureTimeout.stop();
-
-	// Cancel pending captures for all windows in this group
-	mWindows.forEach([](GroupWindow* window) -> void {
-		if (window && window->isValid()) {
-			CaptureManager::instance().cancelRequests(window);
-		}
-	});
-}
-
-void Group::onMouseLeave()
-{
-	DL_HOVER("app=%s", mAppInfo ? mAppInfo->name.c_str() : "(null)");
-
-	// Cancel any pending screenshot captures
-	cancelPendingCaptures();
-
-	// Stop live thumbnail refresh
-	stopLiveRefresh();
-
-	// Timer has expired, hide the menu
-	this->setStyle(Style::Hover, false);
-	mGroupMenu.hide();
-}
-
-void Group::setMouseLeaveTimeout()
-{
-	mHoverCountdown = 90; // Reset to 90ms
-	mLeaveTimeout.start();
-}
-
 void Group::updateStyle()
 {
 	int wCount = mWindowsCount;
@@ -1038,8 +831,10 @@ bool Group::onDragMotion(GtkWidget* widget, GdkDragContext* context, int x, int 
 				GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
 				groupWindow->activate(time);
 
-				if (!mGroupMenu.mVisible)
-					onMouseEnter();
+				// Show popup menu if not already visible
+				if (!mGroupMenu.mVisible && mHoverManager) {
+					mHoverManager->onButtonEnter();
+				}
 			}
 
 			gdk_drag_status(context, GDK_ACTION_DEFAULT, time);

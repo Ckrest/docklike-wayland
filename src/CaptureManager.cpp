@@ -208,31 +208,30 @@ void CaptureManager::requestCapture(GroupWindow* window,
                                     CaptureCallback callback,
                                     Priority priority)
 {
+	static const char* stateNames[] = {"IDLE", "CREATING_SOURCE", "CREATING_SESSION", "CAPTURING"};
+
 	if (!isAvailable()) {
-		DL_CAPTURE("capture unavailable, immediate fail");
+		DL_WARN("requestCapture: unavailable (shm=%p tl=%p src=%p copy=%p)",
+		        mShm, mToplevelList, mSourceManager, mCopyManager);
 		if (callback) callback(nullptr);
 		return;
 	}
 
 	if (!window || !window->isValid()) {
-		DL_WARN("requestCapture: invalid window");
+		DL_WARN("requestCapture: invalid window (window=%p valid=%d)",
+		        (void*)window, window ? window->isValid() : 0);
 		if (callback) callback(nullptr);
 		return;
 	}
 
-	// For low priority requests, skip if we already have pending work
-	if (priority == Priority::Low && (!mQueue.empty() || mState != State::IDLE)) {
-		DL_CAPTURE("dropping low-priority request (busy)");
-		if (callback) callback(nullptr);
-		return;
-	}
-
-	// Compute window index in its group (for handling duplicate titles)
+	// Compute window index in its group (needed for throttling and toplevel matching)
 	int windowIndex = 0;
+	int totalWindows = 0;
 	bool found = false;
 	if (window->mGroup) {
-		window->mGroup->mWindows.forEach([&windowIndex, &found, window](GroupWindow* w) {
-			if (found) return;  // Already found, skip rest
+		window->mGroup->mWindows.forEach([&windowIndex, &totalWindows, &found, window](GroupWindow* w) {
+			totalWindows++;
+			if (found) return;  // Already found, just counting
 			if (w == window) {
 				found = true;
 				return;
@@ -241,7 +240,25 @@ void CaptureManager::requestCapture(GroupWindow* window,
 		});
 	}
 
-	// Create request
+	// Adaptive throttling for low priority (live refresh) requests
+	if (priority == Priority::Low && mQueue.size() >= QUEUE_OVERLOAD_THRESHOLD) {
+		// Overload mode: round-robin - only accept one window per tick
+		if (windowIndex != mRoundRobinIndex) {
+			// Not this window's turn, skip it
+			if (callback) callback(nullptr);
+			return;
+		}
+		// This window's turn - advance round-robin for next tick
+		mRoundRobinIndex = (mRoundRobinIndex + 1) % std::max(1, totalWindows);
+		DL_CAPTURE("overload mode: accepting window[%d] (queue=%zu, next=%d)",
+		           windowIndex, mQueue.size(), mRoundRobinIndex);
+	}
+
+	// Create request with unique ID
+	uint32_t captureId = ++mCurrentCaptureId;
+	std::string appId = WaylandWnck::getGroupName(window);
+	std::string title = WaylandWnck::getName(window);
+
 	Request req;
 	req.window = window;
 	req.targetWidth = targetWidth;
@@ -250,10 +267,11 @@ void CaptureManager::requestCapture(GroupWindow* window,
 	req.priority = priority;
 	req.requestTime = g_get_monotonic_time() / 1000; // Convert to ms
 	req.windowIndex = windowIndex;
+	req.captureId = captureId;
+	req.appName = appId + "[" + std::to_string(windowIndex) + "]";
 
-	std::string appId = WaylandWnck::getGroupName(window);
-	DL_CAPTURE("queued: app=%s priority=%d index=%d queueSize=%zu",
-	           appId.c_str(), static_cast<int>(priority), windowIndex, mQueue.size() + 1);
+	CAP_LOG(captureId, "QUEUED", "%s \"%s\" (queue=%zu)",
+	        req.appName.c_str(), title.c_str(), mQueue.size() + 1);
 
 	mQueue.push(std::move(req));
 
@@ -297,7 +315,6 @@ void CaptureManager::cancelAllRequests()
 void CaptureManager::processNextRequest()
 {
 	if (mQueue.empty()) {
-		DL_CAPTURE("queue empty, going IDLE");
 		mState = State::IDLE;
 		return;
 	}
@@ -306,9 +323,11 @@ void CaptureManager::processNextRequest()
 	mCurrentRequest = std::move(mQueue.front());
 	mQueue.pop();
 
+	uint32_t id = mCurrentRequest.captureId;
+
 	// Validate window is still alive
 	if (!mCurrentRequest.window || !mCurrentRequest.window->isValid()) {
-		DL_WARN("processNextRequest: window became invalid");
+		CAP_LOG(id, "SKIP", "%s - window became invalid", mCurrentRequest.appName.c_str());
 		if (mCurrentRequest.callback) {
 			mCurrentRequest.callback(nullptr);
 		}
@@ -319,7 +338,7 @@ void CaptureManager::processNextRequest()
 	// Get the Wayland handle from the GroupWindow
 	void* waylandHandle = mCurrentRequest.window->mWaylandHandle;
 	if (!waylandHandle) {
-		DL_WARN("processNextRequest: no Wayland handle");
+		CAP_LOG(id, "SKIP", "%s - no Wayland handle", mCurrentRequest.appName.c_str());
 		if (mCurrentRequest.callback) {
 			mCurrentRequest.callback(nullptr);
 		}
@@ -327,8 +346,7 @@ void CaptureManager::processNextRequest()
 		return;
 	}
 
-	std::string appId = WaylandWnck::getGroupName(mCurrentRequest.window);
-	DL_CAPTURE("starting capture: app=%s", appId.c_str());
+	CAP_LOG(id, "START", "%s", mCurrentRequest.appName.c_str());
 
 	// Create capture source from the toplevel handle
 	// Note: We need to use the ext-foreign-toplevel protocol's handle
@@ -363,9 +381,6 @@ void CaptureManager::processNextRequest()
 
 void CaptureManager::transitionTo(State newState)
 {
-	const char* stateNames[] = {"IDLE", "CREATING_SOURCE", "CREATING_SESSION", "CAPTURING"};
-	DL_CAPTURE("state: %s -> %s", stateNames[static_cast<int>(mState)], stateNames[static_cast<int>(newState)]);
-
 	mState = newState;
 	advanceStateMachine();
 }
@@ -379,12 +394,11 @@ void CaptureManager::advanceStateMachine()
 
 	case State::CREATING_SOURCE:
 		{
+			uint32_t id = mCurrentRequest.captureId;
+
 			// Get window info for matching against ext-foreign-toplevel handles
 			std::string appId = WaylandWnck::getGroupName(mCurrentRequest.window);
 			std::string title = WaylandWnck::getName(mCurrentRequest.window);
-
-			DL_CAPTURE("looking for: app=%s title=%s index=%d",
-			           appId.c_str(), title.c_str(), mCurrentRequest.windowIndex);
 
 			// Do a roundtrip to ensure we have the latest toplevel list
 			wl_display_roundtrip(mDisplay);
@@ -393,12 +407,9 @@ void CaptureManager::advanceStateMachine()
 			ext_foreign_toplevel_handle_v1* handle = findToplevel(appId, title,
 			                                                       mCurrentRequest.windowIndex);
 			if (!handle) {
-				failCapture("toplevel not found");
+				failCapture("toplevel not found in compositor");
 				return;
 			}
-
-			DL_WARN("CREATING SOURCE: handle=%p for window=%p index=%d",
-			        (void*)handle, (void*)mCurrentRequest.window, mCurrentRequest.windowIndex);
 
 			// Create capture source from the ext handle
 			mSource = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
@@ -427,6 +438,7 @@ void CaptureManager::advanceStateMachine()
 			// Start timeout
 			startTimeout(CAPTURE_TIMEOUT_MS);
 
+			CAP_LOG(id, "WAITING", "session created, waiting for compositor...");
 			transitionTo(State::CREATING_SESSION);
 		}
 		break;
@@ -449,17 +461,26 @@ void CaptureManager::advanceStateMachine()
 // Completion Handlers
 // =============================================================================
 
+// Shared failure tracking (file-scope for access from both complete and fail)
+static int sConsecutiveFailures = 0;
+static uint64_t sLastFailureTime = 0;
+
 void CaptureManager::completeCapture(GdkPixbuf* result)
 {
 	cancelTimeout();
 
+	uint32_t id = mCurrentRequest.captureId;
 	uint64_t now = g_get_monotonic_time() / 1000;
 	uint64_t elapsed = now - mCurrentRequest.requestTime;
 
 	if (result) {
-		DL_CAPTURE("capture SUCCESS (%lums)", elapsed);
+		int w = gdk_pixbuf_get_width(result);
+		int h = gdk_pixbuf_get_height(result);
+		CAP_LOG(id, "SUCCESS", "%s (%lums, %dx%d)",
+		        mCurrentRequest.appName.c_str(), elapsed, w, h);
+		sConsecutiveFailures = 0;
 	} else {
-		DL_CAPTURE("capture completed with null result (%lums)", elapsed);
+		CAP_LOG(id, "SUCCESS", "%s (%lums, no pixbuf)", mCurrentRequest.appName.c_str(), elapsed);
 	}
 
 	// Validate window before callback
@@ -467,7 +488,7 @@ void CaptureManager::completeCapture(GdkPixbuf* result)
 		if (mCurrentRequest.window && mCurrentRequest.window->isValid()) {
 			mCurrentRequest.callback(result);
 		} else {
-			DL_WARN("completeCapture: window invalid, discarding result");
+			CAP_LOG(id, "DISCARD", "window closed before callback");
 			if (result) {
 				g_object_unref(result);
 			}
@@ -482,8 +503,15 @@ void CaptureManager::completeCapture(GdkPixbuf* result)
 
 void CaptureManager::failCapture(const char* reason)
 {
-	DL_WARN("capture FAILED: %s", reason);
+	sConsecutiveFailures++;
+	uint32_t id = mCurrentRequest.captureId;
+	uint64_t now = g_get_monotonic_time() / 1000;
+	uint64_t elapsed = now - mCurrentRequest.requestTime;
 
+	CAP_LOG(id, "FAILED", "%s - %s (%lums)",
+	        mCurrentRequest.appName.c_str(), reason, elapsed);
+
+	sLastFailureTime = now;
 	cancelTimeout();
 
 	if (mCurrentRequest.callback) {
@@ -589,16 +617,6 @@ GdkPixbuf* CaptureManager::bufferToPixbuf()
 	if (!mBufferData || mBufferWidth == 0 || mBufferHeight == 0)
 		return nullptr;
 
-	// Compute simple checksum of buffer data to verify captures are different
-	uint32_t checksum = 0;
-	uint8_t* data = static_cast<uint8_t*>(mBufferData);
-	for (size_t i = 0; i < mBufferSize; i += 100) {
-		checksum += data[i];
-	}
-	DL_WARN("BUFFER DATA: %ux%u checksum=%u window=%p index=%d",
-	        mBufferWidth, mBufferHeight, checksum,
-	        (void*)mCurrentRequest.window, mCurrentRequest.windowIndex);
-
 	// Create RGB pixbuf with alpha
 	GdkPixbuf* pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, mBufferWidth, mBufferHeight);
 	if (!pixbuf) {
@@ -664,6 +682,9 @@ gboolean CaptureManager::onTimeout(gpointer data)
 {
 	auto* self = static_cast<CaptureManager*>(data);
 	self->mTimeoutSource = 0;
+	uint32_t id = self->currentCaptureId();
+	CAP_LOG(id, "TIMEOUT", "no compositor response after %ums (state=%d)",
+	        CAPTURE_TIMEOUT_MS, static_cast<int>(self->mState));
 	self->failCapture("timeout");
 	return G_SOURCE_REMOVE;
 }
@@ -676,7 +697,8 @@ static void onSessionBufferSize(void* data, ext_image_copy_capture_session_v1* s
                                 uint32_t width, uint32_t height)
 {
 	auto& mgr = CaptureManager::instance();
-	DL_CAPTURE("session buffer_size: %ux%u", width, height);
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:buffer_size", "compositor says buffer size: %ux%u", width, height);
 	mgr.mSessionWidth = width;
 	mgr.mSessionHeight = height;
 }
@@ -684,40 +706,45 @@ static void onSessionBufferSize(void* data, ext_image_copy_capture_session_v1* s
 static void onSessionShmFormat(void* data, ext_image_copy_capture_session_v1* session,
                                uint32_t format)
 {
-	// We use ARGB8888
+	auto& mgr = CaptureManager::instance();
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:shm_format", "compositor says shm format: 0x%x", format);
 }
 
 static void onSessionDmabufDevice(void* data, ext_image_copy_capture_session_v1* session,
                                   wl_array* device)
 {
-	// Not using dmabuf
+	// Not using dmabuf - no logging needed
 }
 
 static void onSessionDmabufFormat(void* data, ext_image_copy_capture_session_v1* session,
                                   uint32_t format, wl_array* modifiers)
 {
-	// Not using dmabuf
+	// Not using dmabuf - no logging needed
 }
 
 static void onSessionDone(void* data, ext_image_copy_capture_session_v1* session)
 {
 	auto& mgr = CaptureManager::instance();
-	DL_CAPTURE("session done: %ux%u", mgr.mSessionWidth, mgr.mSessionHeight);
+	uint32_t id = mgr.currentCaptureId();
 
+	CAP_LOG(id, "CB:session_done", "compositor finished session setup");
 	mgr.mSessionDone = true;
 
 	if (mgr.mState != CaptureManager::State::CREATING_SESSION) {
-		DL_WARN("onSessionDone: unexpected state %d", static_cast<int>(mgr.mState));
+		CAP_LOG(id, "CB:session_done", "STALE - state is %d, ignoring", static_cast<int>(mgr.mState));
 		return;
 	}
 
 	if (mgr.mSessionWidth == 0 || mgr.mSessionHeight == 0) {
+		CAP_LOG(id, "CB:session_done", "ERROR: zero dimensions (%ux%u)", mgr.mSessionWidth, mgr.mSessionHeight);
 		mgr.failCapture("session returned zero dimensions");
 		return;
 	}
 
 	// Create buffer for capture
 	if (!mgr.createBuffer(mgr.mSessionWidth, mgr.mSessionHeight)) {
+		CAP_LOG(id, "CB:session_done", "ERROR: buffer creation failed");
 		mgr.failCapture("failed to create buffer");
 		return;
 	}
@@ -725,6 +752,7 @@ static void onSessionDone(void* data, ext_image_copy_capture_session_v1* session
 	// Create frame and start capture
 	mgr.mFrame = ext_image_copy_capture_session_v1_create_frame(mgr.mSession);
 	if (!mgr.mFrame) {
+		CAP_LOG(id, "CB:session_done", "ERROR: frame creation failed");
 		mgr.failCapture("failed to create frame");
 		return;
 	}
@@ -733,14 +761,18 @@ static void onSessionDone(void* data, ext_image_copy_capture_session_v1* session
 	ext_image_copy_capture_frame_v1_attach_buffer(mgr.mFrame, mgr.mBuffer);
 	ext_image_copy_capture_frame_v1_capture(mgr.mFrame);
 
+	CAP_LOG(id, "CAPTURING", "frame request sent to compositor (%ux%u)",
+	        mgr.mSessionWidth, mgr.mSessionHeight);
+
 	mgr.transitionTo(CaptureManager::State::CAPTURING);
 }
 
 static void onSessionStopped(void* data, ext_image_copy_capture_session_v1* session)
 {
 	auto& mgr = CaptureManager::instance();
-	DL_WARN("session stopped unexpectedly");
-	mgr.failCapture("session stopped");
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:stopped", "compositor stopped the session");
+	mgr.failCapture("session stopped by compositor");
 }
 
 // =============================================================================
@@ -750,28 +782,35 @@ static void onSessionStopped(void* data, ext_image_copy_capture_session_v1* sess
 static void onFrameTransform(void* data, ext_image_copy_capture_frame_v1* frame,
                              uint32_t transform)
 {
-	// We ignore transforms
+	auto& mgr = CaptureManager::instance();
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:transform", "transform=%u", transform);
 }
 
 static void onFrameDamage(void* data, ext_image_copy_capture_frame_v1* frame,
                           int32_t x, int32_t y, int32_t width, int32_t height)
 {
-	// We capture the whole frame
+	auto& mgr = CaptureManager::instance();
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:damage", "region=(%d,%d %dx%d)", x, y, width, height);
 }
 
 static void onFramePresentationTime(void* data, ext_image_copy_capture_frame_v1* frame,
                                     uint32_t tv_sec_hi, uint32_t tv_sec_lo, uint32_t tv_nsec)
 {
-	// We don't need presentation time
+	auto& mgr = CaptureManager::instance();
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:presentation", "time=%u:%u.%u", tv_sec_hi, tv_sec_lo, tv_nsec);
 }
 
 static void onFrameReady(void* data, ext_image_copy_capture_frame_v1* frame)
 {
 	auto& mgr = CaptureManager::instance();
-	DL_CAPTURE("frame ready");
+	uint32_t id = mgr.currentCaptureId();
+	CAP_LOG(id, "CB:ready", "compositor says frame is ready");
 
 	if (mgr.mState != CaptureManager::State::CAPTURING) {
-		DL_WARN("onFrameReady: unexpected state %d", static_cast<int>(mgr.mState));
+		CAP_LOG(id, "CB:ready", "STALE - state is %d, ignoring", static_cast<int>(mgr.mState));
 		return;
 	}
 
@@ -783,8 +822,11 @@ static void onFrameFailed(void* data, ext_image_copy_capture_frame_v1* frame,
                           uint32_t reason)
 {
 	auto& mgr = CaptureManager::instance();
-	DL_WARN("frame failed: reason=%u", reason);
-	mgr.failCapture("frame capture failed");
+	uint32_t id = mgr.currentCaptureId();
+	const char* reasons[] = {"unknown", "buffer_constraints", "stopped"};
+	const char* reasonStr = reason < 3 ? reasons[reason] : "unknown";
+	CAP_LOG(id, "CB:failed", "compositor says FAILED: %s (reason=%u)", reasonStr, reason);
+	mgr.failCapture(reasonStr);
 }
 
 // =============================================================================
@@ -795,6 +837,8 @@ ext_foreign_toplevel_handle_v1* CaptureManager::findToplevel(const std::string& 
                                                               const std::string& title,
                                                               int windowIndex)
 {
+	uint32_t id = mCurrentRequest.captureId;
+
 	// Convert search app_id to lowercase for case-insensitive matching
 	std::string searchId = app_id;
 	std::transform(searchId.begin(), searchId.end(), searchId.begin(), ::tolower);
@@ -811,8 +855,16 @@ ext_foreign_toplevel_handle_v1* CaptureManager::findToplevel(const std::string& 
 		}
 	}
 
+	CAP_LOG(id, "FIND", "searching for app_id='%s' index=%d, found %zu matches in toplevel list",
+	        app_id.c_str(), windowIndex, matches.size());
+
 	if (matches.empty()) {
-		DL_WARN("findToplevel: no match for app=%s", app_id.c_str());
+		CAP_LOG(id, "FIND", "NO MATCHES - toplevel list has %zu entries:", mToplevels.size());
+		for (auto& pair : mToplevels) {
+			CAP_LOG(id, "FIND", "  - handle=%p app_id='%s' title='%s' order=%u",
+			        (void*)pair.first, pair.second.app_id.c_str(),
+			        pair.second.title.c_str(), pair.second.creationOrder);
+		}
 		return nullptr;
 	}
 
@@ -822,23 +874,26 @@ ext_foreign_toplevel_handle_v1* CaptureManager::findToplevel(const std::string& 
 		return mToplevels[a].creationOrder < mToplevels[b].creationOrder;
 	});
 
+	// Log all matches with their order
+	for (size_t i = 0; i < matches.size(); i++) {
+		auto& info = mToplevels[matches[i]];
+		CAP_LOG(id, "FIND", "  match[%zu]: handle=%p order=%u title='%s'%s",
+		        i, (void*)matches[i], info.creationOrder, info.title.c_str(),
+		        (static_cast<int>(i) == windowIndex) ? " ← SELECTED" : "");
+	}
+
 	// Use window index to select among matches
 	// This handles cases where multiple windows have the same title
 	if (windowIndex >= 0 && windowIndex < static_cast<int>(matches.size())) {
-		auto* handle = matches[windowIndex];
-		auto& info = mToplevels[handle];
-		DL_CAPTURE("found: index=%d/%zu order=%u app=%s title=%s",
-		           windowIndex, matches.size(), info.creationOrder,
-		           info.app_id.c_str(), info.title.c_str());
-		return handle;
+		auto* selected = matches[windowIndex];
+		CAP_LOG(id, "FIND", "selected handle=%p (index %d of %zu)",
+		        (void*)selected, windowIndex, matches.size());
+		return selected;
 	}
 
 	// Fall back to first match if index out of range
-	auto* handle = matches[0];
-	auto& info = mToplevels[handle];
-	DL_CAPTURE("found first match (index %d out of range %zu): app=%s title=%s",
-	           windowIndex, matches.size(), info.app_id.c_str(), info.title.c_str());
-	return handle;
+	CAP_LOG(id, "FIND", "WARNING: index %d out of range, falling back to first match", windowIndex);
+	return matches[0];
 }
 
 // =============================================================================
@@ -868,7 +923,6 @@ static void onToplevelClosed(void* data, ext_foreign_toplevel_handle_v1* handle)
 
 	auto it = mgr.mToplevels.find(handle);
 	if (it != mgr.mToplevels.end()) {
-		DL_CAPTURE("toplevel closed: app=%s", it->second.app_id.c_str());
 		mgr.mToplevels.erase(it);
 	}
 
@@ -877,13 +931,8 @@ static void onToplevelClosed(void* data, ext_foreign_toplevel_handle_v1* handle)
 
 static void onToplevelDone(void* data, ext_foreign_toplevel_handle_v1* handle)
 {
-	auto& mgr = CaptureManager::instance();
-	auto it = mgr.mToplevels.find(handle);
-	if (it != mgr.mToplevels.end()) {
-		DL_WARN("TOPLEVEL DONE: handle=%p order=%u app=%s title=%s",
-		        (void*)handle, it->second.creationOrder,
-		        it->second.app_id.c_str(), it->second.title.c_str());
-	}
+	// Called on every title/app_id change - too noisy to log
+	// This fires constantly for terminals with animated prompts
 }
 
 static void onToplevelTitle(void* data, ext_foreign_toplevel_handle_v1* handle,

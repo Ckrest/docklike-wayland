@@ -7,6 +7,7 @@
 #include "GroupMenuItem.hpp"
 #include "Group.hpp"
 #include "CaptureManager.hpp"
+#include "HoverManager.hpp"
 #include "WaylandWnck.hpp"
 
 static GtkTargetEntry entries[1] = {{(gchar*)"any", 0, 0}};
@@ -82,9 +83,8 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 				me->mGroupWindow->activate(event->time);
 			Help::Gtk::cssClassAdd(GTK_WIDGET(me->mItem), "hover");
 
-			// Reset the hover countdown when mouse enters menu item
-			me->mGroupWindow->mGroup->mLeaveTimeout.stop();
-			me->mGroupWindow->mGroup->mHoverCountdown = 90;
+			// Notify HoverManager that we're still hovering
+			me->mGroupWindow->mGroup->mHoverManager->onMenuItemEnter();
 			return true;
 		}),
 		this);
@@ -97,15 +97,15 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 
 			Help::Gtk::cssClassRemove(GTK_WIDGET(me->mItem), "hover");
 
-			// Start countdown when mouse leaves menu item
-			me->mGroupWindow->mGroup->setMouseLeaveTimeout();
+			// Notify HoverManager that menu item was left
+			me->mGroupWindow->mGroup->mHoverManager->onMenuItemLeave();
 			return true;
 		}),
 		this);
 
 	g_signal_connect(G_OBJECT(mItem), "drag-leave",
 		G_CALLBACK(+[](GtkWidget* widget, GdkDragContext* context, guint time, GroupMenuItem* me) {
-			me->mGroupWindow->mGroup->setMouseLeaveTimeout();
+			me->mGroupWindow->mGroup->mHoverManager->onMenuItemLeave();
 			me->mDragSwitchTimeout.stop();
 		}),
 		this);
@@ -115,7 +115,7 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 			if (!me->mDragSwitchTimeout.mTimeoutId)
 				me->mDragSwitchTimeout.start();
 
-			me->mGroupWindow->mGroup->mLeaveTimeout.stop();
+			me->mGroupWindow->mGroup->mHoverManager->onMenuItemEnter();
 			gdk_drag_status(context, GDK_ACTION_DEFAULT, time);
 			return true;
 		}),
@@ -129,10 +129,8 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 
 	g_signal_connect(G_OBJECT(mCloseButton), "enter-notify-event",
 		G_CALLBACK(+[](GtkWidget* widget, GdkEventCrossing* event, GroupMenuItem* me) {
-			// Reset countdown when hovering close button
-			// (The button is a child of mItem, so we're still "inside" the menu item)
-			me->mGroupWindow->mGroup->mLeaveTimeout.stop();
-			me->mGroupWindow->mGroup->mHoverCountdown = 90;
+			// Still hovering close button = still in menu
+			me->mGroupWindow->mGroup->mHoverManager->onMenuItemEnter();
 			return false;
 		}),
 		this);
@@ -164,24 +162,19 @@ void GroupMenuItem::captureWindowThumbnail()
 {
 	// Skip if capture already in progress
 	if (mCaptureInProgress) {
-		DL_WARN("captureWindowThumbnail: already in progress, skipping");
 		return;
 	}
 
 	// Check if capture protocol is available
 	if (!CaptureManager::instance().isAvailable()) {
-		DL_WARN("captureWindowThumbnail: capture unavailable");
 		return;
 	}
 
 	// Validate window
 	if (!mGroupWindow || !mGroupWindow->isValid()) {
-		DL_WARN("captureWindowThumbnail: invalid window");
 		return;
 	}
 
-	DL_CAPTURE("requesting for window title=%s",
-	           WaylandWnck::getName(mGroupWindow).c_str());
 	mCaptureInProgress = true;
 
 	// Store references for the callback
@@ -190,16 +183,12 @@ void GroupMenuItem::captureWindowThumbnail()
 	GroupWindow* groupWindow = mGroupWindow;
 	Group* group = groupWindow->mGroup;
 
-	DL_WARN("CAPTURE REQUEST: menuItem=%p targetImage=%p window=%p",
-	        (void*)self, (void*)targetImage, (void*)groupWindow);
-
 	// Request capture through the CaptureManager
 	CaptureManager::instance().requestCapture(
 		groupWindow, 320, 180,
 		[self, targetImage, groupWindow, group](GdkPixbuf* pixbuf) {
 			// Validate all objects before use
 			if (!groupWindow || !groupWindow->isValid()) {
-				DL_WARN("capture callback: GroupWindow invalid");
 				if (pixbuf)
 					g_object_unref(pixbuf);
 				return;
@@ -208,17 +197,13 @@ void GroupMenuItem::captureWindowThumbnail()
 			self->mCaptureInProgress = false;
 
 			if (pixbuf) {
-				int w = gdk_pixbuf_get_width(pixbuf);
-				int h = gdk_pixbuf_get_height(pixbuf);
-				DL_WARN("CAPTURE CALLBACK: menuItem=%p targetImage=%p pixbuf=%p size=%dx%d",
-				        (void*)self, (void*)targetImage, (void*)pixbuf, w, h);
 				gtk_image_set_from_pixbuf(targetImage, pixbuf);
 				g_object_unref(pixbuf);
 			}
 
-			// Notify group that capture is complete
-			if (group && group->isValid())
-				group->onCaptureComplete();
+			// Notify HoverManager that capture is complete
+			if (group && group->isValid() && group->mHoverManager)
+				group->mHoverManager->onCaptureComplete();
 		},
 		CaptureManager::Priority::Normal
 	);

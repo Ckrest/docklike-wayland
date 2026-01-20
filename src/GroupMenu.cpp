@@ -9,6 +9,7 @@
 #include "Group.hpp"
 #include "GroupMenuItem.hpp"
 #include "Helpers.hpp"
+#include "HoverManager.hpp"
 #include "Plugin.hpp"
 
 #include <gtk-layer-shell/gtk-layer-shell.h>
@@ -57,9 +58,8 @@ GroupMenu::GroupMenu(Group* dockButton)
 
 	g_signal_connect(G_OBJECT(mWindow), "enter-notify-event",
 		G_CALLBACK(+[](GtkWidget* widget, GdkEvent* event, GroupMenu* me) {
-			me->mGroup->setStyle(Group::Style::Hover, true);
-			me->mGroup->mLeaveTimeout.stop();
-			me->mGroup->mHoverCountdown = 90; // Reset countdown
+			// Delegate to HoverManager state machine
+			me->mGroup->mHoverManager->onMenuEnter();
 			me->mMouseHover = true;
 			return true;
 		}),
@@ -67,9 +67,8 @@ GroupMenu::GroupMenu(Group* dockButton)
 
 	g_signal_connect(G_OBJECT(mWindow), "leave-notify-event",
 		G_CALLBACK(+[](GtkWidget* widget, GdkEvent* event, GroupMenu* me) {
-			// Don't check bounds - leave-notify fires when moving between child widgets
-			// The enter-notify on child widgets will reset the countdown if still hovering
-			me->mGroup->setMouseLeaveTimeout();
+			// Delegate to HoverManager state machine
+			me->mGroup->mHoverManager->onMenuLeave();
 			me->mMouseHover = false;
 			return true;
 		}),
@@ -87,8 +86,9 @@ void GroupMenu::add(GroupMenuItem* menuItem)
 {
 	gtk_box_pack_end(GTK_BOX(mBox), GTK_WIDGET(menuItem->mItem), false, true, 0);
 
-	// Re-enable popup with gtk-layer-shell
-	if (mGroup->mSHover)
+	// Only re-popup if menu is already visible (user actively hovering)
+	// Don't use mSHover - it can be stale after mouse leaves
+	if (mVisible)
 	{
 		popup();
 	}

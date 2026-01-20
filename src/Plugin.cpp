@@ -43,14 +43,27 @@ namespace Plugin
 		if (wayland_fd >= 0) {
 			g_unix_fd_add_full(G_PRIORITY_DEFAULT, wayland_fd, G_IO_IN,
 				+[](gint fd, GIOCondition condition, gpointer data) -> gboolean {
+					static int dispatch_count = 0;
 					// Read events from Wayland and dispatch
 					if (condition & G_IO_IN) {
 						wl_display* display = (wl_display*)data;
-						if (wl_display_prepare_read(display) == 0) {
-							wl_display_read_events(display);
-							wl_display_dispatch_pending(display);
+						int prepare_result = wl_display_prepare_read(display);
+						if (prepare_result == 0) {
+							int read_result = wl_display_read_events(display);
+							int dispatch_result = wl_display_dispatch_pending(display);
+							dispatch_count++;
+							// Log every 100th dispatch and any errors
+							if (dispatch_count % 100 == 0 || read_result < 0 || dispatch_result < 0) {
+								g_warning("[docklike] WAYLAND DISPATCH #%d: read=%d dispatch=%d",
+								          dispatch_count, read_result, dispatch_result);
+							}
 						} else {
-							wl_display_dispatch_pending(display);
+							int dispatch_result = wl_display_dispatch_pending(display);
+							dispatch_count++;
+							if (dispatch_count % 100 == 0 || dispatch_result < 0) {
+								g_warning("[docklike] WAYLAND DISPATCH #%d: prepare=-1 dispatch=%d",
+								          dispatch_count, dispatch_result);
+							}
 						}
 						wl_display_flush(display);
 					}

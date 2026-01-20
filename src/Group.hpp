@@ -17,10 +17,12 @@
 #include "GroupMenu.hpp"
 #include "GroupWindow.hpp"
 #include "Helpers.hpp"
+#include "HoverManager.hpp"
 #include "LifecycleGuard.hpp"
 #include "State.tpp"
 
 class GroupWindow;
+class HoverManager;
 
 class Group : public LifecycleGuard
 {
@@ -56,9 +58,6 @@ class Group : public LifecycleGuard
 
 	void onButtonPress(GdkEventButton* event);
 	void onButtonRelease(GdkEventButton* event);
-	void onMouseEnter();
-	void onMouseLeave();
-	void setMouseLeaveTimeout();
 
 	bool onDragMotion(GtkWidget* widget, GdkDragContext* context, int x, int y, guint time);
 	void onDragLeave(const GdkDragContext* context, guint time);
@@ -72,12 +71,12 @@ class Group : public LifecycleGuard
 	GdkPixbuf* mIconPixbuf;
 
 	GroupMenu mGroupMenu;
+	HoverManager* mHoverManager;  // State machine for hover/popup behavior
 	bool mSFocus;
 	bool mSOpened;
 	bool mSMany;
 	bool mSHover;
 	bool mSSuper;
-	uint mHoverCountdown; // Countdown in milliseconds before hiding menu
 
 	LogicalState<uint> mWindowsCount;
 
@@ -94,20 +93,6 @@ class Group : public LifecycleGuard
 	void setTopWindow(GroupWindow* groupWindow);
 
 	bool mActive;
-
-	Help::Gtk::Timeout mLeaveTimeout;
-	Help::Gtk::Timeout mMenuShowTimeout;
-
-	// Screenshot capture coordination
-	uint mPendingCaptures;          // Number of captures still in progress
-	bool mWaitingForCaptures;       // True while waiting for captures before showing popup
-	Help::Gtk::Timeout mCaptureTimeout;  // 600ms fallback timeout
-	Help::Gtk::Timeout mLiveRefreshTimer;  // Live thumbnail refresh timer
-	void onCaptureComplete();       // Called by GroupMenuItem when capture finishes
-	void showPopupNow();            // Actually show the popup
-	void cancelPendingCaptures();   // Cancel all pending captures
-	void startLiveRefresh();        // Start live thumbnail updates
-	void stopLiveRefresh();         // Stop live thumbnail updates
 };
 
 #endif

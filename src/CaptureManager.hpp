@@ -123,6 +123,7 @@ public:
 	void failCapture(const char* reason);
 	bool createBuffer(uint32_t width, uint32_t height);
 	GdkPixbuf* bufferToPixbuf();
+	uint32_t currentCaptureId() const { return mCurrentRequest.captureId; }
 
 private:
 	CaptureManager();
@@ -139,13 +140,22 @@ private:
 		int targetHeight;
 		CaptureCallback callback;
 		Priority priority;
-		uint64_t requestTime;    // For timeout detection
+		uint64_t requestTime;    // For timeout detection (ms since epoch)
 		int windowIndex;         // Index in group for handling duplicate titles
+		uint32_t captureId;      // Unique ID for narrative logging
+		std::string appName;     // Cached for logging after window might be invalid
 	};
+
+	// Current capture ID (for logging correlation)
+	uint32_t mCurrentCaptureId = 0;
 
 	// Queue management
 	std::queue<Request> mQueue;
 	void processNextRequest();
+
+	// Adaptive throttling: round-robin index for overload mode
+	static constexpr size_t QUEUE_OVERLOAD_THRESHOLD = 8;
+	int mRoundRobinIndex = 0;  // Which window index to accept next when overloaded
 
 	// State machine
 	void advanceStateMachine();
