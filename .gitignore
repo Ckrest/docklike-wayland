@@ -23,6 +23,7 @@ missing
 stamp-h1
 src/.deps/
 src/.libs/
+*.o
 *.lo
 *.la
 src/_gresources.c

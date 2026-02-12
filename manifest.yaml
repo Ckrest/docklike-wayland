@@ -1,0 +1,13 @@
+# docklike-wayland
+name: docklike-wayland
+description: Docklike taskbar plugin for XFCE panel with Wayland support
+state: draft
+traits:
+- upstream
+- build-required
+- gui
+tags:
+- XFCE
+- Wayland
+- C
+- Desktop Environment

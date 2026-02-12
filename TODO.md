@@ -1,5 +1,10 @@
 # TODO
 
+**Note:** This is the upstream TODO list from the original docklike-wayfire project.
+These items are not currently being worked on in this fork.
+
+## Upstream TODOs
+
 + Simplify Theme.cpp
 + Editing launchers with exo-desktop-item-edit
 + Exotic windows : Libreoffice / Openoffice (imply changing the group of a window)

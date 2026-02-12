@@ -1,0 +1,4 @@
+# depends-on trait - specifies package dependencies
+
+packages:
+  - desktop/xfce4-panel
