@@ -1,6 +1,0 @@
-# docklike-wayland - upstream trait
-
-upstream_url: https://github.com/nsz32/docklike-plugin
-relationship: forked
-license: GPL-3.0-or-later
-local_changes: Wayland port - upstream is X11-focused
