@@ -29,11 +29,17 @@ void AppInfo::launch()
 	gchar** argv = NULL;
 	GError* error = NULL;
 
+	// Respect the Path= key from the .desktop file for working directory
+	gchar* desktop_path = g_desktop_app_info_get_string(info, "Path");
+	const gchar* working_dir = (desktop_path != NULL && desktop_path[0] != '\0')
+		? desktop_path
+		: (g_app_info_get_id(G_APP_INFO(info)) ? g_path_get_dirname(this->path.c_str()) : NULL);
+
 	if (g_shell_parse_argv(expanded, NULL, &argv, &error))
 	{
 		// Use xfce_spawn to launch detached from panel (child_process=FALSE reparents to init)
 		xfce_spawn(gdk_screen_get_default(),
-			g_app_info_get_id(G_APP_INFO(info)) ? g_path_get_dirname(this->path.c_str()) : NULL,
+			working_dir,
 			argv, NULL, G_SPAWN_SEARCH_PATH,
 			g_desktop_app_info_get_boolean(info, "StartupNotify"),
 			gtk_get_current_event_time(),
@@ -50,6 +56,7 @@ void AppInfo::launch()
 		g_error_free(error);
 	}
 
+	g_free(desktop_path);
 	g_free(expanded);
 	g_object_unref(info);
 }
@@ -76,14 +83,21 @@ void AppInfo::launch_action(const gchar* action)
 			gchar** argv = NULL;
 			GError* error = NULL;
 
+			// Respect the Path= key from the .desktop file for working directory
+			gchar* action_desktop_path = g_desktop_app_info_get_string(info, "Path");
+			const gchar* action_working_dir = (action_desktop_path != NULL && action_desktop_path[0] != '\0')
+				? action_desktop_path : NULL;
+
 			if (g_shell_parse_argv(expanded, NULL, &argv, &error))
 			{
 				xfce_spawn(gdk_screen_get_default(),
-					NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+					action_working_dir, argv, NULL, G_SPAWN_SEARCH_PATH,
 					FALSE, gtk_get_current_event_time(),
 					this->icon.c_str(), FALSE, &error);
 				g_strfreev(argv);
 			}
+
+			g_free(action_desktop_path);
 
 			if (error != NULL)
 			{

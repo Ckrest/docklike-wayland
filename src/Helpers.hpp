@@ -26,13 +26,14 @@
 // Edit these flags to enable/disable logging categories at compile time
 // =============================================================================
 #define DL_LOG_INIT      1   // Plugin/Dock/Wayland initialization
-#define DL_LOG_WINDOW    1   // Window create/close/activate
-#define DL_LOG_GROUP     1   // Group create/destroy/state
+#define DL_LOG_WINDOW    0   // Window create/close/activate
+#define DL_LOG_GROUP     0   // Group create/destroy/state
 #define DL_LOG_MENU      0   // Menu popup/hide (spam-prone)
 #define DL_LOG_HOVER     0   // Mouse enter/leave (spam-prone)
-#define DL_LOG_CAPTURE   1   // Screenshot capture operations
-#define DL_LOG_WAYLAND   1   // Protocol events
-#define DL_LOG_APPINFO   1   // XDG directory scanning (enabled for debugging)
+#define DL_LOG_HSM       0   // HoverManager state machine transitions
+#define DL_LOG_CAPTURE   0   // Screenshot capture operations
+#define DL_LOG_WAYLAND   0   // Protocol events
+#define DL_LOG_APPINFO   0   // XDG directory scanning
 #define DL_LOG_SETTINGS  0   // Settings load/save
 #define DL_LOG_DRAG      0   // Drag and drop operations
 #define DL_LOG_TRACE     0   // Function entry/exit (very verbose)
@@ -77,11 +78,11 @@
 // Format: [CAP #id] STAGE: message
 // This makes it easy to follow a single capture through its lifecycle
 #define CAP_LOG(id, stage, fmt, ...) \
-	g_message("[docklike] [CAP #%u] %s: " fmt, (id), (stage), ##__VA_ARGS__)
+	do { if (DL_LOG_CAPTURE) g_message("[docklike] [CAP #%u] %s: " fmt, (id), (stage), ##__VA_ARGS__); } while(0)
 
 // Batch logging for HoverManager
 #define BATCH_LOG(fmt, ...) \
-	g_message("[docklike] [BATCH] " fmt, ##__VA_ARGS__)
+	do { if (DL_LOG_CAPTURE) g_message("[docklike] [BATCH] " fmt, ##__VA_ARGS__); } while(0)
 
 namespace Help
 {

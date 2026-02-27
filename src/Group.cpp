@@ -214,7 +214,12 @@ Group::Group(AppInfo* appInfo, bool pinned) : mGroupMenu(this)
 		gtk_button_set_image(GTK_BUTTON(mButton), icon);
 	}
 
-	resize();
+	// Guard against Dock::mIconSize == 0 during early init, which causes
+	// gdk_pixbuf_scale_simple(pixbuf, 0, 0) assertion failure for pinned
+	// apps with absolute-path icons. The first onPanelResize signal will
+	// call resize() on all groups once the size is known.
+	if (Dock::mIconSize > 0)
+		resize();
 	updateStyle();
 }
 

@@ -16,16 +16,16 @@
 // Logging macros for hover state machine
 // =============================================================================
 
-// Always log state transitions (important for debugging)
+// Log state transitions (gated by DL_LOG_HSM)
 #define HSM_LOG(fmt, ...) \
-    g_message("[docklike] HSM %s [%s]: " fmt, \
+    do { if (DL_LOG_HSM) g_message("[docklike] HSM %s [%s]: " fmt, \
               mGroup->mAppInfo ? mGroup->mAppInfo->name.c_str() : "?", \
-              stateName(), ##__VA_ARGS__)
+              stateName(), ##__VA_ARGS__); } while(0)
 
 #define HSM_TRANSITION(from, to, reason) \
-    g_message("[docklike] HSM %s: %s -> %s (%s)", \
+    do { if (DL_LOG_HSM) g_message("[docklike] HSM %s: %s -> %s (%s)", \
               mGroup->mAppInfo ? mGroup->mAppInfo->name.c_str() : "?", \
-              stateNameFor(from), stateNameFor(to), reason)
+              stateNameFor(from), stateNameFor(to), reason); } while(0)
 
 // =============================================================================
 // Helper functions
