@@ -40,3 +40,13 @@ Makefile.in
 po/Makefile*
 Makecache
 xfce4-docklike-plugin-*.tar.*.system/
+
+# Published trait requirements
+.env
+.idea
+.DS_Store
+build/
+dist/
+*.log
+*.db
+*.sqlite3

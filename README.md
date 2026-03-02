@@ -1,6 +1,11 @@
-# Docklike Taskbar for XFCE
+# Docklike Taskbar for XFCE (Wayland Port)
 
-A modern, docklike, minimalist taskbar for XFCE
+A modern, docklike, minimalist taskbar for XFCE with Wayland support.
+
+> **Fork of [xfce4-docklike-plugin](https://github.com/nsz32/docklike-plugin)** by nsz32.
+> This fork adds Wayland support via `wlr-foreign-toplevel-management` and
+> `ext-foreign-toplevel-list` protocols, replacing the X11/libwnck window tracking
+> with a native Wayland implementation including window preview thumbnails.
 
 ![screenshot](https://i.imgur.com/b4qDHCB.jpg)
 
@@ -24,7 +29,7 @@ Use `./configure --prefix=/usr/local` to change install location
 ### From git
 
 ```bash
-git clone https://github.com/nsz32/docklike-plugin &&  cd docklike-plugin
+git clone https://github.com/Ckrest/docklike-wayland && cd docklike-wayland
 ./autogen.sh
 make
 sudo make install
