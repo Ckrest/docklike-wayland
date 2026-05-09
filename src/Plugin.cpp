@@ -9,6 +9,8 @@
 #include "Helpers.hpp"
 #include <wayland-client.h>
 #include <glib-unix.h>
+#include <cerrno>
+#include <cstring>
 
 /* the website url */
 #define PLUGIN_WEBSITE "https://github.com/nsz32/docklike-plugin"
@@ -19,6 +21,18 @@ namespace Plugin
 	GdkDevice* mPointer;
 	GdkDisplay* display;
 	GdkSeat* seat;
+	guint mWaylandSourceId = 0;
+	int mWaylandDispatchCount = 0;
+
+	void cleanupWayland(bool removeSource)
+	{
+		if (removeSource && mWaylandSourceId != 0) {
+			g_source_remove(mWaylandSourceId);
+			mWaylandSourceId = 0;
+		}
+
+		WaylandWnck::cleanup();
+	}
 
 	void init(XfcePanelPlugin* xfPlugin)
 	{
@@ -36,38 +50,56 @@ namespace Plugin
 		Dock::init();
 		WaylandWnck::init();
 		Theme::init();
-		// Hotkeys::init(); // Disabled - X11 only, not compatible with Wayland
 
 		// Integrate Wayland fd into GLib event loop
 		int wayland_fd = WaylandWnck::getDisplayFd();
 		if (wayland_fd >= 0) {
-			g_unix_fd_add_full(G_PRIORITY_DEFAULT, wayland_fd, G_IO_IN,
+			mWaylandSourceId = g_unix_fd_add_full(G_PRIORITY_DEFAULT, wayland_fd,
+				static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL),
 				+[](gint fd, GIOCondition condition, gpointer data) -> gboolean {
-					static int dispatch_count = 0;
-					// Read events from Wayland and dispatch
-					if (condition & G_IO_IN) {
-						wl_display* display = (wl_display*)data;
-						int prepare_result = wl_display_prepare_read(display);
-						if (prepare_result == 0) {
-							int read_result = wl_display_read_events(display);
-							int dispatch_result = wl_display_dispatch_pending(display);
-							dispatch_count++;
-							// Log every 100th dispatch and any errors
-							if (dispatch_count % 100 == 0 || read_result < 0 || dispatch_result < 0) {
-								g_warning("[docklike] WAYLAND DISPATCH #%d: read=%d dispatch=%d",
-								          dispatch_count, read_result, dispatch_result);
-							}
-						} else {
-							int dispatch_result = wl_display_dispatch_pending(display);
-							dispatch_count++;
-							if (dispatch_count % 100 == 0 || dispatch_result < 0) {
-								g_warning("[docklike] WAYLAND DISPATCH #%d: prepare=-1 dispatch=%d",
-								          dispatch_count, dispatch_result);
-							}
-						}
-						wl_display_flush(display);
+					wl_display* display = static_cast<wl_display*>(data);
+					if (!display || (condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))) {
+						DL_WARN("Wayland fd closed or failed: condition=0x%x", condition);
+						Plugin::mWaylandSourceId = 0;
+						Plugin::cleanupWayland(false);
+						return FALSE;
 					}
-					return TRUE; // Keep watching
+
+					if (condition & G_IO_IN) {
+						int prepare_result = wl_display_prepare_read(display);
+						int read_result = 0;
+						int dispatch_result = 0;
+
+						if (prepare_result == 0) {
+							read_result = wl_display_read_events(display);
+							if (read_result >= 0)
+								dispatch_result = wl_display_dispatch_pending(display);
+						} else {
+							dispatch_result = wl_display_dispatch_pending(display);
+						}
+
+						++Plugin::mWaylandDispatchCount;
+						if (read_result < 0 || dispatch_result < 0) {
+							DL_WARN("Wayland dispatch failed: prepare=%d read=%d dispatch=%d errno=%d (%s)",
+								prepare_result, read_result, dispatch_result, errno, strerror(errno));
+							Plugin::mWaylandSourceId = 0;
+							Plugin::cleanupWayland(false);
+							return FALSE;
+						}
+
+						int flush_result = wl_display_flush(display);
+						if (flush_result < 0 && errno != EAGAIN) {
+							DL_WARN("Wayland flush failed: errno=%d (%s)", errno, strerror(errno));
+							Plugin::mWaylandSourceId = 0;
+							Plugin::cleanupWayland(false);
+							return FALSE;
+						}
+
+						if (Plugin::mWaylandDispatchCount % 100 == 0) {
+							DL_WAYLAND("dispatch #%d", Plugin::mWaylandDispatchCount);
+						}
+					}
+					return TRUE;
 				}, (void*)WaylandWnck::display, NULL);
 		}
 
@@ -102,6 +134,12 @@ namespace Plugin
 		g_signal_connect(G_OBJECT(mXfPlugin), "about",
 			G_CALLBACK(+[](XfcePanelPlugin* plugin) {
 				Plugin::aboutDialog();
+			}),
+			NULL);
+
+		g_signal_connect(G_OBJECT(mXfPlugin), "free-data",
+			G_CALLBACK(+[](XfcePanelPlugin* plugin) {
+				Plugin::cleanupWayland(true);
 			}),
 			NULL);
 

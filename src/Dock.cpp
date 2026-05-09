@@ -88,52 +88,13 @@ namespace Dock
 			}
 		}
 
+		g_list_free(children);
 		Settings::pinnedAppList.set(pinnedList);
 	}
 
 	void redraw()
 	{
 		gtk_widget_queue_draw(mBox);
-	}
-
-	void hoverSupered(bool on)
-	{
-		int grabbedKeys = Hotkeys::mGrabbedKeys;
-		GList* children = gtk_container_get_children(GTK_CONTAINER(mBox));
-		for (GList* child = children; child && grabbedKeys; child = child->next)
-		{
-			GtkWidget* widget = (GtkWidget*)child->data;
-			if (!gtk_widget_get_visible(widget))
-				continue;
-
-			Group* group = (Group*)g_object_get_data(G_OBJECT(widget), "group");
-			group->setStyle(Group::Style::Super, on);
-			--grabbedKeys;
-		}
-	}
-
-	void activateGroup(int nb, guint32 timestamp)
-	{
-		int i = 0;
-		GList* children = gtk_container_get_children(GTK_CONTAINER(mBox));
-		for (GList* child = children; child; child = child->next)
-		{
-			GtkWidget* widget = (GtkWidget*)child->data;
-			if (gtk_widget_get_visible(widget))
-				if (i == nb)
-				{
-					Group* group = (Group*)g_object_get_data(G_OBJECT(widget), "group");
-					if (group->mSFocus)
-						group->scrollWindows(timestamp, GDK_SCROLL_DOWN);
-					else if (group->mWindowsCount > 0)
-						group->activate(timestamp);
-					else
-						group->mAppInfo->launch();
-					return;
-				}
-				else
-					++i;
-		}
 	}
 
 	void onPanelResize(int size)

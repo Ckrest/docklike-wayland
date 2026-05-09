@@ -8,28 +8,6 @@
 
 namespace SettingsDialog
 {
-	void updateKeyComboActiveWarning(GtkWidget* widget)
-	{
-		if (!Settings::keyComboActive || Hotkeys::mGrabbedKeys == Hotkeys::NbHotkeys)
-		{
-			gtk_widget_hide(widget);
-		}
-		else
-		{
-			std::string tooltip;
-			if (Hotkeys::mGrabbedKeys > 0)
-				tooltip = g_strdup_printf(_("<b>Only the first %u hotkeys(s) are enabled.</b>\n"), Hotkeys::mGrabbedKeys);
-			else
-				tooltip = "";
-
-			tooltip += g_strdup_printf(_("The &lt;SUPER&gt;+%u combination seems already in use by another process.\nCheck your Xfce settings."), Hotkeys::mGrabbedKeys + 1);
-
-			gtk_widget_set_tooltip_markup(widget, tooltip.c_str());
-			gtk_image_set_from_icon_name(GTK_IMAGE(widget), (Hotkeys::mGrabbedKeys == 0) ? "gtk-dialog-error" : "gtk-dialog-warning", GTK_ICON_SIZE_SMALL_TOOLBAR);
-			gtk_widget_show(widget);
-		}
-	}
-
 	void popup()
 	{
 		xfce_panel_plugin_block_menu(Plugin::mXfPlugin);
@@ -75,26 +53,6 @@ namespace SettingsDialog
 			}),
 			NULL);
 
-		GObject* onlyDisplayVisible = gtk_builder_get_object(builder, "c_onlyDisplayVisible");
-		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(onlyDisplayVisible), Settings::onlyDisplayVisible);
-		g_signal_connect(onlyDisplayVisible, "toggled",
-			G_CALLBACK(+[](GtkToggleButton* onlyDisplayVisible) {
-				Settings::onlyDisplayVisible.set(gtk_toggle_button_get_active(onlyDisplayVisible));
-				WaylandWnck::setVisibleGroups();
-			}),
-			NULL);
-
-		GObject* onlyDisplayScreen = gtk_builder_get_object(builder, "c_onlyDisplayScreen");
-		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(onlyDisplayScreen), Settings::onlyDisplayScreen);
-		g_signal_connect(onlyDisplayScreen, "toggled",
-			G_CALLBACK(+[](GtkToggleButton* onlyDisplayScreen) {
-				Settings::onlyDisplayScreen.set(gtk_toggle_button_get_active(onlyDisplayScreen));
-				WaylandWnck::setVisibleGroups();
-			}),
-			NULL);
-
-		// =====================================================================
-
 		GObject* indicatorOrientation = gtk_builder_get_object(builder, "co_indicatorOrientation");
 		gtk_combo_box_set_active(GTK_COMBO_BOX(indicatorOrientation), Settings::indicatorOrientation);
 		g_signal_connect(indicatorOrientation, "changed",
@@ -116,14 +74,17 @@ namespace SettingsDialog
 		// =====================================================================
 
 		GObject* indicatorColor = gtk_builder_get_object(builder, "cp_indicatorColor");
-		DL_SETTINGS("indicatorColor=%s", gdk_rgba_to_string(Settings::indicatorColor));
+		gchar* colorString = gdk_rgba_to_string(Settings::indicatorColor);
+		DL_SETTINGS("indicatorColor=%s", colorString);
+		g_free(colorString);
 		gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(indicatorColor), Settings::indicatorColor);
 		g_signal_connect(indicatorColor, "color-set",
 			G_CALLBACK(+[](GtkColorButton* indicatorColor, GtkWidget* g) {
-				gdk_rgba_free(Settings::indicatorColor);
-				GdkRGBA* color = (GdkRGBA*)malloc(sizeof(GdkRGBA));
-				gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(indicatorColor), color);
-				Settings::indicatorColor.set(gdk_rgba_copy(color));
+				GdkRGBA color;
+				gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(indicatorColor), &color);
+				GdkRGBA* previousColor = Settings::indicatorColor;
+				Settings::indicatorColor.set(gdk_rgba_copy(&color));
+				gdk_rgba_free(previousColor);
 			}),
 			dialog);
 
@@ -150,34 +111,5 @@ namespace SettingsDialog
 			}),
 			iconSize);
 
-		// =====================================================================
-
-		GObject* keyComboActiveWarning = gtk_builder_get_object(builder, "c_keyComboActiveWarning");
-		GObject* keyComboActive = gtk_builder_get_object(builder, "c_keyComboActive");
-		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(keyComboActive), Settings::keyComboActive);
-		g_signal_connect(keyComboActive, "toggled",
-			G_CALLBACK(+[](GtkToggleButton* keyComboActive, GtkWidget* tooltip) {
-				Settings::keyComboActive.set(gtk_toggle_button_get_active(keyComboActive));
-				updateKeyComboActiveWarning(tooltip);
-			}),
-			keyComboActiveWarning);
-		updateKeyComboActiveWarning(GTK_WIDGET(keyComboActiveWarning));
-
-		// =====================================================================
-
-		GObject* keyAloneActive = gtk_builder_get_object(builder, "c_keyAloneActive");
-		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(keyAloneActive), Settings::keyAloneActive);
-		g_signal_connect(keyAloneActive, "toggled",
-			G_CALLBACK(+[](GtkToggleButton* keyAloneActive) {
-				Settings::keyAloneActive.set(gtk_toggle_button_get_active(keyAloneActive));
-			}),
-			NULL);
-		if (!Hotkeys::mXIExtAvailable)
-		{
-			gtk_widget_set_sensitive(GTK_WIDGET(keyAloneActive), false);
-
-			GObject* keyAloneActiveWarning = gtk_builder_get_object(builder, "c_keyAloneActiveWarning");
-			gtk_widget_show(GTK_WIDGET(keyAloneActiveWarning));
-		}
 	}
 } // namespace SettingsDialog

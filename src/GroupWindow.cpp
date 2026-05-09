@@ -8,6 +8,8 @@
 
 #include "GroupWindow.hpp"
 
+#include "CaptureManager.hpp"
+
 GroupWindow::GroupWindow(void* waylandHandle)
 {
 	mWaylandHandle = waylandHandle;
@@ -41,6 +43,7 @@ GroupWindow::~GroupWindow()
 {
 	markDestroying();
 	DL_WINDOW("destroying handle=%p", mWaylandHandle);
+	CaptureManager::instance().cancelRequests(this);
 	leaveGroup();
 	delete mGroupMenuItem;
 	markDestroyed();
@@ -60,8 +63,10 @@ void GroupWindow::leaveGroup()
 	if (!mGroupAssociated)
 		return;
 
+	bool wasActive = getState(WaylandWnck::STATE_ACTIVATED);
 	mGroup->remove(this);
-	mGroup->onWindowUnactivate();
+	if (wasActive)
+		mGroup->onWindowUnactivate();
 	mGroupAssociated = false;
 }
 

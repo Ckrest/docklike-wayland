@@ -14,6 +14,14 @@ namespace Theme
 
 	std::string setupColors();
 
+	static std::string rgbaToString(const GdkRGBA* rgba)
+	{
+		gchar* value = gdk_rgba_to_string(rgba);
+		std::string result = value ? value : "";
+		g_free(value);
+		return result;
+	}
+
 	void init()
 	{
 		mScreen = gdk_screen_get_default();
@@ -37,7 +45,8 @@ namespace Theme
 		rgba->red = 1 - rgba->red;
 		rgba->green = 1 - rgba->green;
 		rgba->blue = 1 - rgba->blue;
-		bgColor = gdk_rgba_to_string(rgba);
+		bgColor = rgbaToString(rgba);
+		g_value_unset(&gv);
 
 		std::string cssStyle =
 			setupColors() +
@@ -108,7 +117,8 @@ namespace Theme
 		GValue gv = G_VALUE_INIT;
 		gtk_style_context_get_property(sc, "background-color", GTK_STATE_FLAG_NORMAL, &gv);
 		GdkRGBA* rgba = (GdkRGBA*)g_value_get_boxed(&gv);
-		std::string menuBg = gdk_rgba_to_string(rgba);
+		std::string menuBg = rgbaToString(rgba);
+		g_value_unset(&gv);
 
 		GtkWidget* item = gtk_menu_item_new();
 		gtk_menu_attach(GTK_MENU(menu), item, 0, 1, 0, 1);
@@ -118,17 +128,20 @@ namespace Theme
 		gv = G_VALUE_INIT;
 		gtk_style_context_get_property(sc, "color", GTK_STATE_FLAG_NORMAL, &gv);
 		rgba = (GdkRGBA*)g_value_get_boxed(&gv);
-		std::string itemLabel = gdk_rgba_to_string(rgba);
+		std::string itemLabel = rgbaToString(rgba);
+		g_value_unset(&gv);
 
 		gv = G_VALUE_INIT;
 		gtk_style_context_get_property(sc, "color", GTK_STATE_FLAG_PRELIGHT, &gv);
 		rgba = (GdkRGBA*)g_value_get_boxed(&gv);
-		std::string itemLabelHover = gdk_rgba_to_string(rgba);
+		std::string itemLabelHover = rgbaToString(rgba);
+		g_value_unset(&gv);
 
 		gv = G_VALUE_INIT;
 		gtk_style_context_get_property(sc, "background-color", GTK_STATE_FLAG_PRELIGHT, &gv);
 		rgba = (GdkRGBA*)g_value_get_boxed(&gv);
-		std::string itemBgHover = gdk_rgba_to_string(rgba);
+		std::string itemBgHover = rgbaToString(rgba);
+		g_value_unset(&gv);
 
 		gtk_widget_destroy(item);
 		gtk_widget_destroy(menu);

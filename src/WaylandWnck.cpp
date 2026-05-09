@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <cstring>
 #include <algorithm>
+#include <vector>
 
 // Include generated protocol headers (will be generated during build)
 extern "C" {
@@ -59,6 +60,8 @@ namespace WaylandWnck
 		GroupWindow* gw = mGroupWindows.get(handle);
 		if (gw && gw->isValid()) {
 			gw->updateState();
+			if (gw->mGroupMenuItem)
+				gw->mGroupMenuItem->updateLabel();
 		}
 	}
 
@@ -102,6 +105,8 @@ namespace WaylandWnck
 		}
 
 		mWindowData[handle].state = new_state;
+		if ((new_state & STATE_ACTIVATED) == 0 && mActiveWindow == handle)
+			mActiveWindow = nullptr;
 
 		// Notify GroupWindow of activation state changes
 		GroupWindow* gw = mGroupWindows.get(handle);
@@ -155,22 +160,18 @@ namespace WaylandWnck
 		DL_WINDOW("closed: app=%s",
 		        mWindowData.count(handle) ? mWindowData[handle].app_id.c_str() : "(unknown)");
 
-		// CRITICAL: Clean up Wayland data and active window tracking BEFORE
-		// deleting the groupWindow. This prevents other handlers from accessing
-		// the handle after the GroupWindow is deleted.
+		GroupWindow* groupWindow = mGroupWindows.pop(handle);
 		mWindowData.erase(handle);
 
 		if (mActiveWindow == handle) {
 			mActiveWindow = nullptr;
 		}
 
-		zwlr_foreign_toplevel_handle_v1_destroy(handle);
-
-		// Now safe to remove and delete the GroupWindow
-		GroupWindow* groupWindow = mGroupWindows.pop(handle);
 		if (groupWindow) {
 			delete groupWindow;
 		}
+
+		zwlr_foreign_toplevel_handle_v1_destroy(handle);
 	}
 
 	static void handle_toplevel_parent(void*, zwlr_foreign_toplevel_handle_v1*,
@@ -305,12 +306,20 @@ namespace WaylandWnck
 		// Cleanup CaptureManager first
 		CaptureManager::instance().cleanup();
 
-		// Destroy all windows
-		mGroupWindows.forEach([](std::pair<const void*, GroupWindow*> pair) {
-			zwlr_foreign_toplevel_handle_v1_destroy(static_cast<zwlr_foreign_toplevel_handle_v1*>(const_cast<void*>(pair.first)));
+		std::vector<std::pair<void*, GroupWindow*>> windows;
+		mGroupWindows.forEach([&windows](std::pair<const void*, GroupWindow*> pair) {
+			windows.push_back(std::make_pair(const_cast<void*>(pair.first), pair.second));
 		});
 		mGroupWindows.mList.clear();
 		mWindowData.clear();
+		mActiveWindow = nullptr;
+
+		for (std::pair<void*, GroupWindow*>& pair : windows) {
+			delete pair.second;
+			if (pair.first)
+				zwlr_foreign_toplevel_handle_v1_destroy(
+					static_cast<zwlr_foreign_toplevel_handle_v1*>(pair.first));
+		}
 
 		// Cleanup Wayland objects
 		if (seat) {
@@ -589,46 +598,6 @@ namespace WaylandWnck
 			static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle)
 		);
 		dispatch();
-	}
-
-	void switchToLastWindow(guint32 timestamp)
-	{
-		if (!seat || mGroupWindows.size() == 0)
-			return;
-
-		// Find first non-active window and activate it
-		for (auto& pair : mGroupWindows.mList) {
-			auto handle = static_cast<zwlr_foreign_toplevel_handle_v1*>(pair.first);
-			auto it = mWindowData.find(handle);
-			if (it != mWindowData.end() && !(it->second.state & STATE_ACTIVATED)) {
-				zwlr_foreign_toplevel_handle_v1_activate(handle, seat);
-				dispatch();
-				return;
-			}
-		}
-	}
-
-	void setActiveWindow()
-	{
-		// Active window tracking is handled automatically in handle_toplevel_state
-		// This function exists for API compatibility
-		if (mActiveWindow) {
-			GroupWindow* gw = mGroupWindows.get(mActiveWindow);
-			if (gw) {
-				gw->onActivate();
-			}
-		}
-	}
-
-	void setVisibleGroups()
-	{
-		// Refresh all windows
-		for (auto& pair : mGroupWindows.mList) {
-			if (pair.second) {
-				pair.second->leaveGroup();
-				pair.second->updateState();
-			}
-		}
 	}
 
 } // namespace WaylandWnck

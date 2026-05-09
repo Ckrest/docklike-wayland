@@ -20,8 +20,11 @@ void AppInfo::launch()
 	}
 
 	// Expand field codes (remove %u, %U, %f, %F, etc.)
+	gchar* icon_string = g_app_info_get_icon(G_APP_INFO(info))
+		? g_icon_to_string(g_app_info_get_icon(G_APP_INFO(info)))
+		: NULL;
 	gchar* expanded = xfce_expand_desktop_entry_field_codes(command, NULL,
-		g_app_info_get_icon(G_APP_INFO(info)) ? g_icon_to_string(g_app_info_get_icon(G_APP_INFO(info))) : NULL,
+		icon_string,
 		g_app_info_get_name(G_APP_INFO(info)),
 		NULL,
 		g_desktop_app_info_get_boolean(info, "Terminal"));
@@ -31,9 +34,10 @@ void AppInfo::launch()
 
 	// Respect the Path= key from the .desktop file for working directory
 	gchar* desktop_path = g_desktop_app_info_get_string(info, "Path");
+	gchar* fallback_dir = NULL;
 	const gchar* working_dir = (desktop_path != NULL && desktop_path[0] != '\0')
 		? desktop_path
-		: (g_app_info_get_id(G_APP_INFO(info)) ? g_path_get_dirname(this->path.c_str()) : NULL);
+		: (g_app_info_get_id(G_APP_INFO(info)) ? (fallback_dir = g_path_get_dirname(this->path.c_str())) : NULL);
 
 	if (g_shell_parse_argv(expanded, NULL, &argv, &error))
 	{
@@ -57,6 +61,8 @@ void AppInfo::launch()
 	}
 
 	g_free(desktop_path);
+	g_free(fallback_dir);
+	g_free(icon_string);
 	g_free(expanded);
 	g_object_unref(info);
 }
@@ -198,6 +204,7 @@ namespace AppInfos
 		if (icon_ == NULL)
 		{
 			pthread_mutex_unlock(&AppInfosLock);
+			g_object_unref(gAppInfo);
 			return;
 		}
 
@@ -208,8 +215,7 @@ namespace AppInfos
 		if (name_ != NULL)
 			name = name_;
 
-		const gchar* const* actions = g_desktop_app_info_list_actions(gAppInfo);
-		AppInfo* info = new AppInfo({path, icon, name, actions});
+		AppInfo* info = new AppInfo({path, icon, name});
 
 		id = Help::String::toLowercase(id);
 		mAppInfoIds.set(id, info);
@@ -250,6 +256,11 @@ namespace AppInfos
 		}
 
 		pthread_mutex_unlock(&AppInfosLock);
+		g_free(icon_);
+		g_free(name_);
+		g_free(exec_);
+		g_free(wmclass_);
+		g_object_unref(gAppInfo);
 	}
 
 	void* threadedXDGDirectoryWatcher(void* dirPath)

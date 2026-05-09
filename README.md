@@ -4,7 +4,7 @@ A modern, docklike, minimalist taskbar for XFCE with Wayland support.
 
 > **Fork of [xfce4-docklike-plugin](https://github.com/nsz32/docklike-plugin)** by nsz32.
 > This fork adds Wayland support via `wlr-foreign-toplevel-management` and
-> `ext-foreign-toplevel-list` protocols, replacing the X11/libwnck window tracking
+> `ext-foreign-toplevel-list` protocols, replacing the legacy window tracking
 > with a native Wayland implementation including window preview thumbnails.
 
 ![screenshot](https://i.imgur.com/b4qDHCB.jpg)
@@ -66,8 +66,10 @@ sudo dnf install xfce4-docklike-plugin
 + libxfce4ui-2
 + gtk-3.0
 + cairo-1.16
-+ libwnck-3.0
-+ x11-1.6
++ gio-2.0
++ glib-2.0
++ wayland-client-1.18
++ gtk-layer-shell-0
 
 ## Features & Screenshots
 
@@ -82,10 +84,6 @@ Use Ctrl to reorder your applications or access the settings panel (with right c
 Fast application switching : by hovering mouse while button pressed or scrolling:
 
 ![screenshot](https://i.imgur.com/bpR1E6j.jpg)
-
-Use your Super key to start or switch applications extremely fast:
-
-![screenshot](https://i.imgur.com/OykcJlT.png)
 
 Different indicator styles:
 

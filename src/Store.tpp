@@ -118,6 +118,8 @@ namespace Store
 		uint getIndex(V v)
 		{
 			typename std::list<V>::iterator it = std::find(mList.begin(), mList.end(), v);
+			if (it == mList.end())
+				return 0;
 			return std::distance(mList.begin(), it);
 		}
 

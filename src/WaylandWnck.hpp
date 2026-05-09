@@ -1,6 +1,6 @@
 /*
- * Wayland Wnck - Replacement for libwnck using wlr-foreign-toplevel protocol
- * Provides similar interface to original Wnck.hpp for minimal code changes
+ * Wayland window tracking facade using wlr-foreign-toplevel protocol
+ * Provides the window-management API used by the dock UI
  */
 
 #ifndef WAYLAND_WNCK_HPP
@@ -46,11 +46,6 @@ namespace WaylandWnck
 	void minimize(GroupWindow* groupWindow);
 	void maximize(GroupWindow* groupWindow);
 	void unmaximize(GroupWindow* groupWindow);
-
-	// Taskbar-specific functions
-	void switchToLastWindow(guint32 timestamp);
-	void setActiveWindow();
-	void setVisibleGroups();
 
 	// Process Wayland events (should be called regularly)
 	void dispatch();

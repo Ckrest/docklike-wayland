@@ -15,15 +15,10 @@ namespace Settings
 	State<int> iconSize;
 
 	State<bool> noWindowsListIfSingle;
-	State<bool> onlyDisplayVisible;
-	State<bool> onlyDisplayScreen;
 
 	State<int> indicatorOrientation;
 	State<int> indicatorStyle;
 	State<GdkRGBA*> indicatorColor;
-
-	State<bool> keyComboActive;
-	State<bool> keyAloneActive;
 
 	State<std::list<std::string>> pinnedAppList;
 
@@ -79,13 +74,16 @@ namespace Settings
 			});
 
 		gchar* colorString = g_key_file_get_string(mFile, "user", "indicatorColor", NULL);
-		GdkRGBA* color = (GdkRGBA*)malloc(sizeof(GdkRGBA));
-		if (colorString == NULL || !gdk_rgba_parse(color, colorString))
-			gdk_rgba_parse(color, "rgb(76,166,230)");
+		GdkRGBA color;
+		if (colorString == NULL || !gdk_rgba_parse(&color, colorString))
+			gdk_rgba_parse(&color, "rgb(76,166,230)");
+		g_free(colorString);
 
-		indicatorColor.setup(color,
+		indicatorColor.setup(gdk_rgba_copy(&color),
 			[](GdkRGBA* indicatorColor) -> void {
-				g_key_file_set_string(mFile, "user", "indicatorColor", gdk_rgba_to_string(indicatorColor));
+				gchar* colorString = gdk_rgba_to_string(indicatorColor);
+				g_key_file_set_string(mFile, "user", "indicatorColor", colorString);
+				g_free(colorString);
 				saveFile();
 
 				Dock::redraw();
@@ -95,34 +93,6 @@ namespace Settings
 			[](bool noWindowsListIfSingle) -> void {
 				g_key_file_set_boolean(mFile, "user", "noWindowsListIfSingle", noWindowsListIfSingle);
 				saveFile();
-			});
-
-		onlyDisplayVisible.setup(g_key_file_get_boolean(mFile, "user", "onlyDisplayVisible", NULL),
-			[](bool onlyDisplayVisible) -> void {
-				g_key_file_set_boolean(mFile, "user", "onlyDisplayVisible", onlyDisplayVisible);
-				saveFile();
-			});
-
-		onlyDisplayScreen.setup(g_key_file_get_boolean(mFile, "user", "onlyDisplayScreen", NULL),
-			[](bool onlyDisplayScreen) -> void {
-				g_key_file_set_boolean(mFile, "user", "onlyDisplayScreen", onlyDisplayScreen);
-				saveFile();
-			});
-
-		keyComboActive.setup(g_key_file_get_boolean(mFile, "user", "keyComboActive", NULL),
-			[](bool keyComboActive) -> void {
-				g_key_file_set_boolean(mFile, "user", "keyComboActive", keyComboActive);
-				saveFile();
-
-				Hotkeys::updateSettings();
-			});
-
-		keyAloneActive.setup(g_key_file_get_boolean(mFile, "user", "keyAloneActive", NULL),
-			[](bool keyAloneActive) -> void {
-				g_key_file_set_boolean(mFile, "user", "keyAloneActive", keyAloneActive);
-				saveFile();
-
-				Hotkeys::updateSettings();
 			});
 
 		gchar** pinnedListBuffer = g_key_file_get_string_list(mFile, "user", "pinned", NULL, NULL);

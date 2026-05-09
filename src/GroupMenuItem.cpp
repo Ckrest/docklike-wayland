@@ -143,7 +143,9 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 
 GroupMenuItem::~GroupMenuItem()
 {
+	mDragSwitchTimeout.stop();
 	gtk_widget_destroy(GTK_WIDGET(mItem));
+	g_object_unref(mItem);
 }
 
 void GroupMenuItem::updateLabel()

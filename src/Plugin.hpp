@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "AppInfos.hpp"
-#include "Hotkeys.hpp"
 #include "Settings.hpp"
 #include "SettingsDialog.hpp"
 #include "Theme.hpp"
@@ -40,6 +39,7 @@ namespace Plugin
 
 	void getPointerPosition(gint* x, gint* y);
 	void aboutDialog();
+	void cleanupWayland(bool removeSource = true);
 } // namespace Plugin
 
 #endif

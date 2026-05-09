@@ -16,7 +16,6 @@
 
 #include "Dock.hpp"
 #include "Helpers.hpp"
-#include "Hotkeys.hpp"
 #include "Plugin.hpp"
 #include "State.tpp"
 
@@ -30,15 +29,9 @@ namespace Settings
 	extern State<int> iconSize;
 
 	extern State<bool> noWindowsListIfSingle;
-	extern State<bool> onlyDisplayVisible;
-	extern State<bool> onlyDisplayScreen;
-
 	extern State<int> indicatorOrientation;
 	extern State<int> indicatorStyle;
 	extern State<GdkRGBA*> indicatorColor;
-
-	extern State<bool> keyComboActive;
-	extern State<bool> keyAloneActive;
 
 	extern State<std::list<std::string>> pinnedAppList;
 

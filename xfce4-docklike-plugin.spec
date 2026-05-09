@@ -21,7 +21,8 @@ BuildRequires:  xfce4-panel-devel >= %{xfceversion}
 BuildRequires:  xfce4-dev-tools
 BuildRequires:  gtk3-devel
 BuildRequires:  cairo-devel
-BuildRequires:  libwnck3-devel
+BuildRequires:  wayland-devel
+BuildRequires:  gtk-layer-shell-devel
 BuildRequires:  libtool
 Requires:       xfce4-panel >= %{xfceversion}
 Requires:       xfce4-settings

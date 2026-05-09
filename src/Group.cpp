@@ -25,6 +25,8 @@
 #include "GroupMenu.hpp"
 #include "HoverManager.hpp"
 
+#include <cstring>
+
 static GtkTargetEntry entries[1] = {{(gchar*)"application/docklike_group", 0, 0}};
 static GtkTargetList* targetList = gtk_target_list_new(entries, 1);
 
@@ -284,9 +286,14 @@ void Group::remove(GroupWindow* window)
 
 	mGroupMenu.remove(window->mGroupMenuItem);
 
-	electNewTopWindow(); // TODEL
-
-	setStyle(Style::Focus, false);
+	if (mWindows.size() == 0)
+	{
+		mTopWindowIndex = 0;
+		mActive = false;
+		setStyle(Style::Focus, false);
+	}
+	else
+		electNewTopWindow();
 }
 
 void Group::activate(guint32 timestamp)
@@ -299,6 +306,8 @@ void Group::activate(guint32 timestamp)
 	// May not properly track "most recently used" in all scenarios
 	// Consider: explicit MRU list, or tracking last interaction timestamp
 	GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+	if (!groupWindow)
+		return;
 	groupWindow->activate(timestamp);
 }
 
@@ -309,7 +318,9 @@ void Group::scrollWindows(guint32 timestamp, GdkScrollDirection direction)
 
 	if (!mActive)
 	{
-		mWindows.get(mTopWindowIndex)->activate(timestamp);
+		GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+		if (groupWindow)
+			groupWindow->activate(timestamp);
 	}
 	else
 	{
@@ -320,7 +331,9 @@ void Group::scrollWindows(guint32 timestamp, GdkScrollDirection direction)
 			int size = mWindows.size();
 			mTopWindowIndex = (--mTopWindowIndex + size) % size;
 		}
-		mWindows.get(mTopWindowIndex)->activate(timestamp);
+		GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+		if (groupWindow)
+			groupWindow->activate(timestamp);
 	}
 }
 
@@ -717,7 +730,7 @@ void Group::electNewTopWindow()
 {
 	if (mWindows.size() > 0)
 	{
-		GroupWindow* newTopWindow;
+		GroupWindow* newTopWindow = nullptr;
 
 		if (mWindows.size() == 1)
 			newTopWindow = mWindows.get(0);
@@ -729,6 +742,9 @@ void Group::electNewTopWindow()
 				return false;
 			});
 		}
+
+		if (!newTopWindow)
+			newTopWindow = mWindows.get(0);
 
 		setTopWindow(newTopWindow);
 	}
@@ -756,7 +772,13 @@ void Group::onWindowUnactivate()
 	mActive = false;
 }
 
-void Group::setTopWindow(GroupWindow* groupWindow) { mTopWindowIndex = mWindows.getIndex(groupWindow); }
+void Group::setTopWindow(GroupWindow* groupWindow)
+{
+	if (!groupWindow)
+		return;
+
+	mTopWindowIndex = mWindows.getIndex(groupWindow);
+}
 
 void Group::onButtonPress(GdkEventButton* event)
 {
@@ -773,6 +795,9 @@ void Group::onButtonPress(GdkEventButton* event)
 
 		if (win == NULL && !mPinned)
 			return;
+
+		if (mHoverManager)
+			mHoverManager->forceClose();
 
 		GtkWidget* menu = WaylandWnck::buildActionMenu(win, this);
 
@@ -794,7 +819,9 @@ void Group::onButtonRelease(GdkEventButton* event)
 	}
 	else if (mActive)
 	{
-		mWindows.get(mTopWindowIndex)->minimize();
+		GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+		if (groupWindow)
+			groupWindow->minimize();
 	}
 	else if (!mActive)
 	{
@@ -834,7 +861,8 @@ bool Group::onDragMotion(GtkWidget* widget, GdkDragContext* context, int x, int 
 			if (mWindowsCount > 0)
 			{
 				GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
-				groupWindow->activate(time);
+				if (groupWindow)
+					groupWindow->activate(time);
 
 				// Show popup menu if not already visible
 				if (!mGroupMenu.mVisible && mHoverManager) {
@@ -862,18 +890,33 @@ void Group::onDragDataGet(const GdkDragContext* context, GtkSelectionData* selec
 {
 	Group* me = this;
 
-	// TODO is the source object copied or passed by a pointer ?
-	gtk_selection_data_set(selectionData, gdk_atom_intern("button", false), 32, (const guchar*)me, sizeof(gpointer) * 32);
+	gtk_selection_data_set(selectionData,
+		gdk_atom_intern_static_string("application/docklike_group"),
+		8,
+		reinterpret_cast<const guchar*>(&me),
+		sizeof(me));
 }
 
 void Group::onDragDataReceived(const GdkDragContext* context, int x, int y, const GtkSelectionData* selectionData,
 	guint info, guint time)
 {
-	GdkAtom dt = gtk_selection_data_get_data_type(selectionData);
-	// if(gdk_atom_name(dt) == "button")
+	if (gtk_selection_data_get_length(selectionData) != sizeof(Group*))
+	{
+		gtk_style_context_remove_class(gtk_widget_get_style_context(mButton), "drop");
+		return;
+	}
 
-	Group* source = (Group*)gtk_selection_data_get_data(selectionData);
-	Dock::moveButton(source, this);
+	const guchar* raw = gtk_selection_data_get_data(selectionData);
+	if (!raw)
+	{
+		gtk_style_context_remove_class(gtk_widget_get_style_context(mButton), "drop");
+		return;
+	}
+
+	Group* source = nullptr;
+	std::memcpy(&source, raw, sizeof(source));
+	if (source && source != this)
+		Dock::moveButton(source, this);
 
 	// Clean up the drop class after the drop completes
 	gtk_style_context_remove_class(gtk_widget_get_style_context(mButton), "drop");
