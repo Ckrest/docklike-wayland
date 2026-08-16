@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <list>
 #include <math.h>
 
 #include "AppInfos.hpp"
@@ -55,6 +56,8 @@ class Group : public LifecycleGuard
 
 	void onWindowActivate(GroupWindow* groupWindow);
 	void onWindowUnactivate();
+	GroupWindow* topWindow();
+	void rememberWindow(GroupWindow* groupWindow);
 
 	void onButtonPress(GdkEventButton* event);
 	void onButtonRelease(GdkEventButton* event);
@@ -83,12 +86,10 @@ class Group : public LifecycleGuard
 	AppInfo* mAppInfo;
 	Store::List<GroupWindow*> mWindows;
 
-	// TODO: Window selection tracking needs review
-	// Index into mWindows pointing to "most recent" window, but tracking is incomplete.
-	// Only updated on Wayland ACTIVATED events (see onWindowActivate), which may not
-	// capture all user interactions. May result in wrong window being selected for
-	// activation, context menus, and other operations on multi-window groups.
+	// Compatibility index for legacy list operations. The real selection source
+	// is mWindowMru, kept in sync by setTopWindow().
 	uint mTopWindowIndex;
+	std::list<GroupWindow*> mWindowMru;
 
 	void setTopWindow(GroupWindow* groupWindow);
 

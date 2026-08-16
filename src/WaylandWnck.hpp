@@ -6,6 +6,7 @@
 #ifndef WAYLAND_WNCK_HPP
 #define WAYLAND_WNCK_HPP
 
+#include <optional>
 #include <string>
 #include <map>
 #include <wayland-client.h>
@@ -19,6 +20,7 @@ class Group;
 // Wayland protocol structures
 struct zwlr_foreign_toplevel_manager_v1;
 struct zwlr_foreign_toplevel_handle_v1;
+struct ext_foreign_toplevel_handle_v1;
 
 namespace WaylandWnck
 {
@@ -33,8 +35,13 @@ namespace WaylandWnck
 
 	// Window information getters
 	std::string getName(GroupWindow* groupWindow);
+	std::string getAppId(GroupWindow* groupWindow);
 	std::string getGroupName(GroupWindow* groupWindow);
 	uint32_t getState(GroupWindow* groupWindow); // Returns bitmask of window states
+	uint32_t getWindowId(GroupWindow* groupWindow);
+	std::optional<uint32_t> getWayfireViewId(GroupWindow* groupWindow);
+	size_t getWindowOrdinal(GroupWindow* groupWindow, bool matchTitle);
+	bool isWindowOnAnyOutput(GroupWindow* groupWindow);
 	GdkPixbuf* getMiniIcon(GroupWindow* groupWindow);
 
 	// Build action menu for window/group
@@ -46,6 +53,17 @@ namespace WaylandWnck
 	void minimize(GroupWindow* groupWindow);
 	void maximize(GroupWindow* groupWindow);
 	void unmaximize(GroupWindow* groupWindow);
+	void recordInteraction(GroupWindow* groupWindow);
+
+	// Capture source identity bridge. CaptureManager owns the ext handles but
+	// matching lives in the shared window model.
+	void registerCaptureToplevel(ext_foreign_toplevel_handle_v1* handle);
+	void unregisterCaptureToplevel(ext_foreign_toplevel_handle_v1* handle);
+	void clearCaptureToplevels();
+	void setCaptureToplevelTitle(ext_foreign_toplevel_handle_v1* handle, const char* title);
+	void setCaptureToplevelAppId(ext_foreign_toplevel_handle_v1* handle, const char* appId);
+	void setCaptureToplevelIdentifier(ext_foreign_toplevel_handle_v1* handle, const char* identifier);
+	ext_foreign_toplevel_handle_v1* findCaptureToplevel(GroupWindow* groupWindow, std::string* reason = nullptr);
 
 	// Process Wayland events (should be called regularly)
 	void dispatch();

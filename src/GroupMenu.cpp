@@ -11,6 +11,7 @@
 #include "Helpers.hpp"
 #include "HoverManager.hpp"
 #include "Plugin.hpp"
+#include "WayfireAlphaClient.hpp"
 
 #include <gtk-layer-shell/gtk-layer-shell.h>
 
@@ -66,9 +67,13 @@ GroupMenu::GroupMenu(Group* dockButton)
 		this);
 
 	g_signal_connect(G_OBJECT(mWindow), "leave-notify-event",
-		G_CALLBACK(+[](GtkWidget* widget, GdkEvent* event, GroupMenu* me) {
+		G_CALLBACK(+[](GtkWidget* widget, GdkEventCrossing* event, GroupMenu* me) {
+			if (event->detail == GDK_NOTIFY_INFERIOR)
+				return false;
+
 			// Delegate to HoverManager state machine
 			me->mGroup->mHoverManager->onMenuLeave();
+			WayfireAlphaClient::instance().endSession();
 			me->mMouseHover = false;
 			return true;
 		}),
@@ -122,6 +127,8 @@ void GroupMenu::popup()
 
 	if (mGroup->mWindowsCount >= (Settings::noWindowsListIfSingle ? 2 : 1))
 	{
+		WayfireAlphaClient::instance().beginSession();
+
 		// Get button position and size
 		GtkAllocation allocation;
 		gtk_widget_get_allocation(mGroup->mButton, &allocation);
@@ -168,6 +175,7 @@ void GroupMenu::popup()
 void GroupMenu::hide()
 {
 	DL_MENU("hiding");
+	WayfireAlphaClient::instance().endSession();
 
 	// Defensive check: ensure widget is still valid
 	if (mWindow == nullptr || !GTK_IS_WIDGET(mWindow))
@@ -180,4 +188,3 @@ void GroupMenu::hide()
 	gtk_widget_hide(mWindow);
 	mVisible = false;
 }
-

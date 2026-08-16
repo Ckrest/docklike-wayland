@@ -7,6 +7,7 @@
 #include "Plugin.hpp"
 
 #include "Helpers.hpp"
+#include "WayfireAlphaClient.hpp"
 #include <wayland-client.h>
 #include <glib-unix.h>
 #include <cerrno>
@@ -49,6 +50,7 @@ namespace Plugin
 		AppInfos::init();
 		Dock::init();
 		WaylandWnck::init();
+		WayfireAlphaClient::instance().restoreTaggedViews();
 		Theme::init();
 
 		// Integrate Wayland fd into GLib event loop
@@ -139,6 +141,7 @@ namespace Plugin
 
 		g_signal_connect(G_OBJECT(mXfPlugin), "free-data",
 			G_CALLBACK(+[](XfcePanelPlugin* plugin) {
+				WayfireAlphaClient::instance().restoreAll();
 				Plugin::cleanupWayland(true);
 			}),
 			NULL);

@@ -224,11 +224,11 @@ void CaptureManager::requestCapture(GroupWindow* window,
 	request.callback = std::move(callback);
 	request.priority = priority;
 	request.requestTime = nowMs();
-	request.windowIndex = windowIndex(window);
 	request.captureId = ++mNextCaptureId;
+	request.windowId = WaylandWnck::getWindowId(window);
 	request.appId = WaylandWnck::getGroupName(window);
 	request.title = WaylandWnck::getName(window);
-	request.logName = request.appId + "[" + std::to_string(request.windowIndex) + "]";
+	request.logName = request.appId + "#" + std::to_string(request.windowId);
 
 	enqueue(std::move(request));
 	processNext();
@@ -515,10 +515,11 @@ void CaptureManager::cleanupCurrentCapture()
 
 void CaptureManager::cleanupWaylandGlobals()
 {
-	for (auto& pair : mToplevels) {
-		ext_foreign_toplevel_handle_v1_destroy(pair.first);
+	for (auto* handle : mCaptureHandles) {
+		ext_foreign_toplevel_handle_v1_destroy(handle);
 	}
-	mToplevels.clear();
+	mCaptureHandles.clear();
+	WaylandWnck::clearCaptureToplevels();
 
 	if (mToplevelList) {
 		ext_foreign_toplevel_list_v1_destroy(mToplevelList);
@@ -634,47 +635,14 @@ GdkPixbuf* CaptureManager::bufferToPixbuf()
 
 ext_foreign_toplevel_handle_v1* CaptureManager::findToplevel(const Request& request)
 {
-	std::string searchId = Help::String::toLowercase(request.appId);
-	std::vector<ext_foreign_toplevel_handle_v1*> matches;
-
-	for (auto& pair : mToplevels) {
-		if (Help::String::toLowercase(pair.second.appId) == searchId) {
-			matches.push_back(pair.first);
-		}
+	std::string reason;
+	ext_foreign_toplevel_handle_v1* handle = WaylandWnck::findCaptureToplevel(request.window, &reason);
+	if (!handle) {
+		DL_CAPTURE("no capture source for %s: %s", request.logName.c_str(), reason.c_str());
+	} else {
+		DL_CAPTURE("matched capture source for %s: %s", request.logName.c_str(), reason.c_str());
 	}
-
-	if (matches.empty()) {
-		return nullptr;
-	}
-
-	std::sort(matches.begin(), matches.end(), [this](auto* lhs, auto* rhs) {
-		return mToplevels[lhs].creationOrder < mToplevels[rhs].creationOrder;
-	});
-
-	if (request.windowIndex >= 0 && request.windowIndex < static_cast<int>(matches.size())) {
-		return matches[request.windowIndex];
-	}
-
-	return matches.front();
-}
-
-int CaptureManager::windowIndex(GroupWindow* window) const
-{
-	if (!window || !window->mGroup) {
-		return 0;
-	}
-
-	int index = 0;
-	bool found = false;
-	window->mGroup->mWindows.forEach([window, &index, &found](GroupWindow* candidate) {
-		if (found) return;
-		if (candidate == window) {
-			found = true;
-			return;
-		}
-		++index;
-	});
-	return index;
+	return handle;
 }
 
 void CaptureManager::startTimeout()
@@ -705,10 +673,8 @@ void CaptureManager::onToplevelAdded(ext_foreign_toplevel_handle_v1* handle)
 {
 	if (!handle) return;
 
-	mToplevels[handle] = ToplevelInfo{
-		.handle = handle,
-		.creationOrder = mNextToplevelOrder++,
-	};
+	mCaptureHandles.insert(handle);
+	WaylandWnck::registerCaptureToplevel(handle);
 	ext_foreign_toplevel_handle_v1_add_listener(handle, &TOPLEVEL_HANDLE_LISTENER, nullptr);
 }
 
@@ -716,7 +682,8 @@ void CaptureManager::onToplevelClosed(ext_foreign_toplevel_handle_v1* handle)
 {
 	if (!handle) return;
 
-	mToplevels.erase(handle);
+	mCaptureHandles.erase(handle);
+	WaylandWnck::unregisterCaptureToplevel(handle);
 	ext_foreign_toplevel_handle_v1_destroy(handle);
 
 	if (mState != State::Idle && findToplevel(mCurrent) == nullptr) {
@@ -726,26 +693,20 @@ void CaptureManager::onToplevelClosed(ext_foreign_toplevel_handle_v1* handle)
 
 void CaptureManager::onToplevelTitle(ext_foreign_toplevel_handle_v1* handle, const char* title)
 {
-	auto it = mToplevels.find(handle);
-	if (it != mToplevels.end()) {
-		it->second.title = title ? title : "";
-	}
+	if (mCaptureHandles.count(handle))
+		WaylandWnck::setCaptureToplevelTitle(handle, title);
 }
 
 void CaptureManager::onToplevelAppId(ext_foreign_toplevel_handle_v1* handle, const char* appId)
 {
-	auto it = mToplevels.find(handle);
-	if (it != mToplevels.end()) {
-		it->second.appId = appId ? appId : "";
-	}
+	if (mCaptureHandles.count(handle))
+		WaylandWnck::setCaptureToplevelAppId(handle, appId);
 }
 
 void CaptureManager::onToplevelIdentifier(ext_foreign_toplevel_handle_v1* handle, const char* identifier)
 {
-	auto it = mToplevels.find(handle);
-	if (it != mToplevels.end()) {
-		it->second.identifier = identifier ? identifier : "";
-	}
+	if (mCaptureHandles.count(handle))
+		WaylandWnck::setCaptureToplevelIdentifier(handle, identifier);
 }
 
 void CaptureManager::onToplevelListFinished()

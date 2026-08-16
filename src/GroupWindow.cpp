@@ -109,15 +109,13 @@ void GroupWindow::updateState()
 {
 	mState = WaylandWnck::getState(this);
 
-	// Simplified state checking for Wayland
-	// The protocol doesn't expose workspace/geometry information directly
-	// For now, we show all windows that aren't marked to skip the tasklist
+	// Simplified state checking for Wayland. The management protocol still
+	// does not expose workspace or tasklist membership directly.
 
 	bool onWorkspace = true; // Always true for now
-	bool onScreen = true;    // Always true for now
+	bool onScreen = WaylandWnck::isWindowOnAnyOutput(this);
 
 	// TODO: Re-implement workspace filtering using ext_workspace protocol if needed
-	// TODO: Re-implement monitor filtering using wl_output events if needed
 
 	// Check if window should be on tasklist
 	// In Wayland, we don't have SKIP_TASKLIST flag exposed through the protocol

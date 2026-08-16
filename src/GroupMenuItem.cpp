@@ -9,6 +9,7 @@
 #include "CaptureManager.hpp"
 #include "HoverManager.hpp"
 #include "WaylandWnck.hpp"
+#include "WayfireAlphaClient.hpp"
 
 static GtkTargetEntry entries[1] = {{(gchar*)"any", 0, 0}};
 
@@ -85,6 +86,7 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 
 			// Notify HoverManager that we're still hovering
 			me->mGroupWindow->mGroup->mHoverManager->onMenuItemEnter();
+			WayfireAlphaClient::instance().highlight(me->mGroupWindow);
 			return true;
 		}),
 		this);
@@ -143,6 +145,7 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow)
 
 GroupMenuItem::~GroupMenuItem()
 {
+	WayfireAlphaClient::instance().clear(mGroupWindow);
 	mDragSwitchTimeout.stop();
 	gtk_widget_destroy(GTK_WIDGET(mItem));
 	g_object_unref(mItem);

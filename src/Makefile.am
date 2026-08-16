@@ -1,4 +1,4 @@
-AM_CXXFLAGS = -DPACKAGE_LOCALE_DIR=\"$(localedir)\" $(GTK_CFLAGS) $(CAIRO_CFLAGS) $(WAYLAND_CFLAGS) $(GTK_LAYER_SHELL_CFLAGS) $(SENSORS_CFLAGS) --std=c++17
+AM_CXXFLAGS = -DPACKAGE_LOCALE_DIR=\"$(localedir)\" $(GTK_CFLAGS) $(CAIRO_CFLAGS) $(WAYLAND_CFLAGS) $(GTK_LAYER_SHELL_CFLAGS) $(JSON_GLIB_CFLAGS) $(SENSORS_CFLAGS) --std=c++17
 AM_CFLAGS = $(WAYLAND_CFLAGS)
 
 plugindir = $(libdir)/xfce4/panel/plugins
@@ -17,6 +17,8 @@ libdocklike_la_SOURCES =							\
 		Plugin.cpp Plugin.hpp						\
 		Dock.cpp Dock.hpp							\
 		WaylandWnck.cpp WaylandWnck.hpp				\
+		WaylandWindowModel.hpp						\
+		WayfireAlphaClient.cpp WayfireAlphaClient.hpp \
 		CaptureManager.cpp CaptureManager.hpp		\
 		wlr-foreign-toplevel-management-unstable-v1-protocol.c \
 		wlr-foreign-toplevel-management-unstable-v1-client.h \
@@ -36,11 +38,11 @@ libdocklike_la_SOURCES =							\
 _gresources.c: _gresources.xml _dialogs.xml
 	glib-compile-resources --generate-source --target _gresources.c _gresources.xml
 
-libdocklike_la_CPPFLAGS = @LIBXFCE4PANEL_CFLAGS@ @LIBXFCE4UI_CFLAGS@ $(WAYLAND_CFLAGS) $(GTK_LAYER_SHELL_CFLAGS)
+libdocklike_la_CPPFLAGS = @LIBXFCE4PANEL_CFLAGS@ @LIBXFCE4UI_CFLAGS@ $(WAYLAND_CFLAGS) $(GTK_LAYER_SHELL_CFLAGS) $(JSON_GLIB_CFLAGS)
 
 libdocklike_la_LDFLAGS = -avoid-version -module -no-undefined -export-symbols-regex '^xfce_panel_module_(preinit|init|construct)'
 
-libdocklike_la_LIBADD = @LIBXFCE4PANEL_LIBS@ @LIBXFCE4UI_LIBS@ $(GTK_LIBS) $(CAIRO_LIBS) $(WAYLAND_LIBS) $(GTK_LAYER_SHELL_LIBS)
+libdocklike_la_LIBADD = @LIBXFCE4PANEL_LIBS@ @LIBXFCE4UI_LIBS@ $(GTK_LIBS) $(CAIRO_LIBS) $(WAYLAND_LIBS) $(GTK_LAYER_SHELL_LIBS) $(JSON_GLIB_LIBS)
 
 pluginsdir = $(datadir)/xfce4/panel/plugins
 plugins_in_files = docklike.desktop.in

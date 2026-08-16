@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <map>
+#include <set>
 #include <string>
 #include <wayland-client.h>
 #include <gtk/gtk.h>
@@ -41,14 +41,6 @@ public:
 		Idle,
 		WaitingSession,
 		Capturing
-	};
-
-	struct ToplevelInfo {
-		ext_foreign_toplevel_handle_v1* handle = nullptr;
-		std::string appId;
-		std::string title;
-		std::string identifier;
-		uint32_t creationOrder = 0;
 	};
 
 	static CaptureManager& instance();
@@ -99,8 +91,8 @@ private:
 		CaptureCallback callback;
 		Priority priority = Priority::Normal;
 		uint64_t requestTime = 0;
-		int windowIndex = 0;
 		uint32_t captureId = 0;
+		uint32_t windowId = 0;
 		std::string appId;
 		std::string title;
 		std::string logName;
@@ -123,7 +115,6 @@ private:
 	bool createBuffer(uint32_t width, uint32_t height);
 	GdkPixbuf* bufferToPixbuf();
 	ext_foreign_toplevel_handle_v1* findToplevel(const Request& request);
-	int windowIndex(GroupWindow* window) const;
 
 	void startTimeout();
 	void cancelTimeout();
@@ -137,8 +128,7 @@ private:
 	ext_foreign_toplevel_image_capture_source_manager_v1* mSourceManager = nullptr;
 	ext_image_copy_capture_manager_v1* mCopyManager = nullptr;
 
-	std::map<ext_foreign_toplevel_handle_v1*, ToplevelInfo> mToplevels;
-	uint32_t mNextToplevelOrder = 0;
+	std::set<ext_foreign_toplevel_handle_v1*> mCaptureHandles;
 	uint32_t mNextCaptureId = 0;
 
 	State mState = State::Idle;

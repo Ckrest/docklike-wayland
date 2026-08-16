@@ -257,6 +257,7 @@ void Group::add(GroupWindow* window)
 	DL_GROUP("window joining '%s'", mAppInfo ? mAppInfo->name.c_str() : "(null)");
 
 	mWindows.push(window);
+	rememberWindow(window);
 	mWindowsCount.updateState();
 
 	DL_GROUP("window joined '%s', count=%d",
@@ -279,6 +280,7 @@ void Group::add(GroupWindow* window)
 void Group::remove(GroupWindow* window)
 {
 	mWindows.pop(window);
+	mWindowMru.remove(window);
 	mWindowsCount.updateState();
 
 	DL_GROUP("window left '%s', count=%d",
@@ -289,6 +291,7 @@ void Group::remove(GroupWindow* window)
 	if (mWindows.size() == 0)
 	{
 		mTopWindowIndex = 0;
+		mWindowMru.clear();
 		mActive = false;
 		setStyle(Style::Focus, false);
 	}
@@ -301,13 +304,10 @@ void Group::activate(guint32 timestamp)
 	if (mWindowsCount == 0)
 		return;
 
-	// TODO: Window selection order needs review
-	// Currently uses mTopWindowIndex which is updated via onWindowActivate()
-	// May not properly track "most recently used" in all scenarios
-	// Consider: explicit MRU list, or tracking last interaction timestamp
-	GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+	GroupWindow* groupWindow = topWindow();
 	if (!groupWindow)
 		return;
+	setTopWindow(groupWindow);
 	groupWindow->activate(timestamp);
 }
 
@@ -318,22 +318,34 @@ void Group::scrollWindows(guint32 timestamp, GdkScrollDirection direction)
 
 	if (!mActive)
 	{
-		GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+		GroupWindow* groupWindow = topWindow();
 		if (groupWindow)
+		{
+			setTopWindow(groupWindow);
 			groupWindow->activate(timestamp);
+		}
 	}
 	else
 	{
+		GroupWindow* current = topWindow();
+		mTopWindowIndex = current ? mWindows.getIndex(current) : mTopWindowIndex;
+
+		int windowCount = mWindows.size();
+		if (windowCount <= 0)
+			return;
+
 		if (direction == GDK_SCROLL_UP)
-			mTopWindowIndex = ++mTopWindowIndex % mWindows.size();
+			mTopWindowIndex = (mTopWindowIndex + 1) % windowCount;
 		else if (direction == GDK_SCROLL_DOWN)
 		{
-			int size = mWindows.size();
-			mTopWindowIndex = (--mTopWindowIndex + size) % size;
+			mTopWindowIndex = (mTopWindowIndex + windowCount - 1) % windowCount;
 		}
 		GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
 		if (groupWindow)
+		{
+			setTopWindow(groupWindow);
 			groupWindow->activate(timestamp);
+		}
 	}
 }
 
@@ -732,14 +744,16 @@ void Group::electNewTopWindow()
 	{
 		GroupWindow* newTopWindow = nullptr;
 
-		if (mWindows.size() == 1)
-			newTopWindow = mWindows.get(0);
-		else
-		{
-			newTopWindow = WaylandWnck::mGroupWindows.findIf([this](std::pair<const void*, GroupWindow*> e) -> bool {
-				if (e.second->mGroup == this)
-					return true;
-				return false;
+		for (GroupWindow* candidate : mWindowMru) {
+			if (candidate && candidate->isValid() && candidate->mGroup == this && candidate->mGroupAssociated) {
+				newTopWindow = candidate;
+				break;
+			}
+		}
+
+		if (!newTopWindow) {
+			newTopWindow = mWindows.findIf([](GroupWindow* candidate) -> bool {
+				return candidate && candidate->getState(WaylandWnck::STATE_ACTIVATED);
 			});
 		}
 
@@ -756,12 +770,6 @@ void Group::onWindowActivate(GroupWindow* groupWindow)
 	{
 		mActive = true;
 		setStyle(Style::Focus, true);
-
-		// TODO: Window selection order tracking
-		// This updates mTopWindowIndex to track "most recent" window, but only
-		// triggers on Wayland ACTIVATED state events. Some user interactions may
-		// not generate these events, leading to stale window selection.
-		// Possible improvements: track timestamps, implement proper MRU queue
 		setTopWindow(groupWindow);
 	}
 }
@@ -777,21 +785,40 @@ void Group::setTopWindow(GroupWindow* groupWindow)
 	if (!groupWindow)
 		return;
 
+	rememberWindow(groupWindow);
 	mTopWindowIndex = mWindows.getIndex(groupWindow);
+}
+
+void Group::rememberWindow(GroupWindow* groupWindow)
+{
+	if (!groupWindow)
+		return;
+
+	mWindowMru.remove(groupWindow);
+	mWindowMru.push_front(groupWindow);
+}
+
+GroupWindow* Group::topWindow()
+{
+	for (GroupWindow* candidate : mWindowMru) {
+		if (candidate && candidate->isValid() && candidate->mGroup == this && candidate->mGroupAssociated)
+			return candidate;
+	}
+
+	GroupWindow* indexed = mWindows.get(mTopWindowIndex);
+	if (indexed)
+		return indexed;
+
+	return mWindows.get(0);
 }
 
 void Group::onButtonPress(GdkEventButton* event)
 {
 	if (event->button == 3)
 	{
-		// TODO: Window selection order needs review
-		// Right-click menu operates on mTopWindowIndex which may not always be
-		// the actual "most recently used" window. The index is only updated when
-		// windows receive Wayland activation events, which may not capture all
-		// user interactions (e.g., clicking inside a window vs taskbar clicks)
 		GroupWindow* win = NULL;
 		if (mWindowsCount > 0)
-			win = mWindows.get(mTopWindowIndex);
+			win = topWindow();
 
 		if (win == NULL && !mPinned)
 			return;
@@ -819,9 +846,12 @@ void Group::onButtonRelease(GdkEventButton* event)
 	}
 	else if (mActive)
 	{
-		GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+		GroupWindow* groupWindow = topWindow();
 		if (groupWindow)
+		{
+			setTopWindow(groupWindow);
 			groupWindow->minimize();
+		}
 	}
 	else if (!mActive)
 	{
@@ -860,9 +890,12 @@ bool Group::onDragMotion(GtkWidget* widget, GdkDragContext* context, int x, int 
 			// Not a docklike icon being dragged, might be a file or something else
 			if (mWindowsCount > 0)
 			{
-				GroupWindow* groupWindow = mWindows.get(mTopWindowIndex);
+				GroupWindow* groupWindow = topWindow();
 				if (groupWindow)
+				{
+					setTopWindow(groupWindow);
 					groupWindow->activate(time);
+				}
 
 				// Show popup menu if not already visible
 				if (!mGroupMenu.mVisible && mHoverManager) {

@@ -33,7 +33,7 @@ class Group;
  *       │               │ CLOSED  │        │ PRE_CLOSE │
  *       │               └─────────┘        └───────────┘
  *       │                                       │
- *       │         enter (→OPEN)                 │ 300ms timeout
+ *       │         enter (→OPEN)                 │ 420ms timeout
  *       │◄──────────────────────────────────────┤
  *       │                                       ▼
  *       └──────────────────────────────────── CLOSED
@@ -97,7 +97,7 @@ private:
 
     // Timing configuration (milliseconds)
     static constexpr uint SHOW_DELAY_MS = 90;       // Delay before showing menu
-    static constexpr uint CLOSE_GRACE_MS = 300;     // Grace period before closing
+    static constexpr uint CLOSE_GRACE_MS = 420;     // Grace period before closing
     static constexpr uint CAPTURE_TIMEOUT_MS = 600; // Max wait for initial captures
     static constexpr uint LIVE_REFRESH_MS = 33;     // ~30 FPS refresh rate
 

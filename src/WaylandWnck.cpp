@@ -11,6 +11,7 @@
 #include "AppInfos.hpp"
 #include "Dock.hpp"
 #include "Store.tpp"
+#include "WaylandWindowModel.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -33,15 +34,7 @@ namespace WaylandWnck
 
 	// Window tracking
 	Store::KeyStore<void*, GroupWindow*> mGroupWindows;
-	static void* mActiveWindow = nullptr;
-
-	// Internal window state storage
-	struct WindowData {
-		std::string title;
-		std::string app_id;
-		uint32_t state = STATE_NORMAL;
-	};
-	static std::map<zwlr_foreign_toplevel_handle_v1*, WindowData> mWindowData;
+	static WaylandWindowModel::ToplevelModel mModel;
 
 	// Forward declarations of internal functions
 	static std::string getGroupNameSys(zwlr_foreign_toplevel_handle_v1* handle);
@@ -54,7 +47,7 @@ namespace WaylandWnck
 	static void handle_toplevel_title(void* data, zwlr_foreign_toplevel_handle_v1* handle,
 	                                  const char* title)
 	{
-		mWindowData[handle].title = title ? title : "";
+		mModel.setTitle(handle, title);
 
 		// Update GroupWindow if it exists and is valid
 		GroupWindow* gw = mGroupWindows.get(handle);
@@ -68,20 +61,30 @@ namespace WaylandWnck
 	static void handle_toplevel_app_id(void* data, zwlr_foreign_toplevel_handle_v1* handle,
 	                                   const char* app_id)
 	{
-		std::string app_id_str = app_id ? app_id : "";
-		mWindowData[handle].app_id = app_id_str;
+		mModel.setAppId(handle, app_id);
 	}
 
-	static void handle_toplevel_output_enter(void*, zwlr_foreign_toplevel_handle_v1*,
-	                                         wl_output*) {}
+	static void handle_toplevel_output_enter(void*, zwlr_foreign_toplevel_handle_v1* handle,
+	                                         wl_output* output)
+	{
+		mModel.outputEnter(handle, output);
+		GroupWindow* gw = mGroupWindows.get(handle);
+		if (gw && gw->isValid())
+			gw->updateState();
+	}
 
-	static void handle_toplevel_output_leave(void*, zwlr_foreign_toplevel_handle_v1*,
-	                                        wl_output*) {}
+	static void handle_toplevel_output_leave(void*, zwlr_foreign_toplevel_handle_v1* handle,
+	                                        wl_output* output)
+	{
+		mModel.outputLeave(handle, output);
+		GroupWindow* gw = mGroupWindows.get(handle);
+		if (gw && gw->isValid())
+			gw->updateState();
+	}
 
 	static void handle_toplevel_state(void* data, zwlr_foreign_toplevel_handle_v1* handle,
 	                                 wl_array* state_array)
 	{
-		uint32_t old_state = mWindowData[handle].state;
 		uint32_t new_state = STATE_NORMAL;
 
 		// Parse state array
@@ -96,7 +99,6 @@ namespace WaylandWnck
 					break;
 				case ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED:
 					new_state |= STATE_ACTIVATED;
-					mActiveWindow = handle;
 					break;
 				case ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN:
 					new_state |= STATE_FULLSCREEN;
@@ -104,9 +106,7 @@ namespace WaylandWnck
 			}
 		}
 
-		mWindowData[handle].state = new_state;
-		if ((new_state & STATE_ACTIVATED) == 0 && mActiveWindow == handle)
-			mActiveWindow = nullptr;
+		uint32_t old_state = mModel.setState(handle, new_state, STATE_ACTIVATED);
 
 		// Notify GroupWindow of activation state changes
 		GroupWindow* gw = mGroupWindows.get(handle);
@@ -120,11 +120,13 @@ namespace WaylandWnck
 
 		if (is_active && !was_active) {
 			// Window became active
-			DL_WINDOW("activated app=%s", mWindowData[handle].app_id.c_str());
+			const WaylandWindowModel::WindowRecord* record = mModel.window(handle);
+			DL_WINDOW("activated app=%s", record ? record->appId.c_str() : "");
 			gw->onActivate();
 		} else if (!is_active && was_active) {
 			// Window became inactive
-			DL_WINDOW("deactivated app=%s", mWindowData[handle].app_id.c_str());
+			const WaylandWindowModel::WindowRecord* record = mModel.window(handle);
+			DL_WINDOW("deactivated app=%s", record ? record->appId.c_str() : "");
 			gw->onUnactivate();
 		}
 	}
@@ -135,16 +137,18 @@ namespace WaylandWnck
 		GroupWindow* gw = mGroupWindows.get(handle);
 		if (!gw) {
 			// First "done" event - now we have app_id and title, create the GroupWindow
+			mModel.markInitialDone(handle);
+			const WaylandWindowModel::WindowRecord* record = mModel.window(handle);
 			DL_WINDOW("new: app=%s title=%s",
-			        mWindowData[handle].app_id.c_str(),
-			        mWindowData[handle].title.c_str());
+			        record ? record->appId.c_str() : "",
+			        record ? record->title.c_str() : "");
 			GroupWindow* groupWindow = new GroupWindow(handle);
 			mGroupWindows.push(handle, groupWindow);
 
 			// If window is already active when created, manually trigger activation
 			// This handles the case where Wayland sends the ACTIVATED state before we finish
 			// creating the window, preventing the minimize-on-second-click bug
-			uint32_t initial_state = mWindowData[handle].state;
+			uint32_t initial_state = record ? record->state : STATE_NORMAL;
 			bool is_initially_active = (initial_state & STATE_ACTIVATED) != 0;
 			if (is_initially_active) {
 				groupWindow->onActivate();
@@ -157,15 +161,12 @@ namespace WaylandWnck
 
 	static void handle_toplevel_closed(void* data, zwlr_foreign_toplevel_handle_v1* handle)
 	{
+		const WaylandWindowModel::WindowRecord* record = mModel.window(handle);
 		DL_WINDOW("closed: app=%s",
-		        mWindowData.count(handle) ? mWindowData[handle].app_id.c_str() : "(unknown)");
+		        record ? record->appId.c_str() : "(unknown)");
 
 		GroupWindow* groupWindow = mGroupWindows.pop(handle);
-		mWindowData.erase(handle);
-
-		if (mActiveWindow == handle) {
-			mActiveWindow = nullptr;
-		}
+		mModel.eraseWindow(handle);
 
 		if (groupWindow) {
 			delete groupWindow;
@@ -174,8 +175,11 @@ namespace WaylandWnck
 		zwlr_foreign_toplevel_handle_v1_destroy(handle);
 	}
 
-	static void handle_toplevel_parent(void*, zwlr_foreign_toplevel_handle_v1*,
-	                                   zwlr_foreign_toplevel_handle_v1*) {}
+	static void handle_toplevel_parent(void*, zwlr_foreign_toplevel_handle_v1* handle,
+	                                   zwlr_foreign_toplevel_handle_v1* parent)
+	{
+		mModel.setParent(handle, parent);
+	}
 
 	static const zwlr_foreign_toplevel_handle_v1_listener toplevel_listener = {
 		.title = handle_toplevel_title,
@@ -194,7 +198,7 @@ namespace WaylandWnck
 	                                    zwlr_foreign_toplevel_handle_v1* handle)
 	{
 		// Initialize window data
-		mWindowData[handle] = WindowData{};
+		mModel.ensureWindow(handle);
 
 		// Add listener to receive title, app_id, state events
 		zwlr_foreign_toplevel_handle_v1_add_listener(handle, &toplevel_listener, nullptr);
@@ -311,8 +315,7 @@ namespace WaylandWnck
 			windows.push_back(std::make_pair(const_cast<void*>(pair.first), pair.second));
 		});
 		mGroupWindows.mList.clear();
-		mWindowData.clear();
-		mActiveWindow = nullptr;
+		mModel.clearWindows();
 
 		for (std::pair<void*, GroupWindow*>& pair : windows) {
 			delete pair.second;
@@ -356,7 +359,7 @@ namespace WaylandWnck
 
 	zwlr_foreign_toplevel_handle_v1* getActiveWindow()
 	{
-		return static_cast<zwlr_foreign_toplevel_handle_v1*>(mActiveWindow);
+		return static_cast<zwlr_foreign_toplevel_handle_v1*>(mModel.activeHandle());
 	}
 
 	std::string getName(GroupWindow* groupWindow)
@@ -364,9 +367,21 @@ namespace WaylandWnck
 		if (!groupWindow || !groupWindow->mWaylandHandle)
 			return "";
 
-		auto it = mWindowData.find(static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle));
-		if (it != mWindowData.end())
-			return it->second.title;
+		const WaylandWindowModel::WindowRecord* record = mModel.window(groupWindow->mWaylandHandle);
+		if (record)
+			return record->title;
+
+		return "";
+	}
+
+	std::string getAppId(GroupWindow* groupWindow)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle)
+			return "";
+
+		const WaylandWindowModel::WindowRecord* record = mModel.window(groupWindow->mWaylandHandle);
+		if (record)
+			return record->appId;
 
 		return "";
 	}
@@ -385,18 +400,18 @@ namespace WaylandWnck
 
 	static std::string getGroupNameSys(zwlr_foreign_toplevel_handle_v1* handle)
 	{
-		auto it = mWindowData.find(handle);
-		if (it != mWindowData.end() && !it->second.app_id.empty())
+		const WaylandWindowModel::WindowRecord* record = mModel.window(handle);
+		if (record && !record->appId.empty())
 		{
-			DL_WINDOW("getGroupName: using app_id='%s'", it->second.app_id.c_str());
-			return it->second.app_id;
+			DL_WINDOW("getGroupName: using app_id='%s'", record->appId.c_str());
+			return record->appId;
 		}
 
 		// Fallback to title if app_id is not available
-		if (it != mWindowData.end() && !it->second.title.empty())
+		if (record && !record->title.empty())
 		{
-			DL_WARN("getGroupName: no app_id, falling back to title='%s'", it->second.title.c_str());
-			return it->second.title;
+			DL_WARN("getGroupName: no app_id, falling back to title='%s'", record->title.c_str());
+			return record->title;
 		}
 
 		DL_WARN("getGroupName: no app_id or title, using 'unknown'");
@@ -408,11 +423,48 @@ namespace WaylandWnck
 		if (!groupWindow || !groupWindow->mWaylandHandle)
 			return STATE_NORMAL;
 
-		auto it = mWindowData.find(static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle));
-		if (it != mWindowData.end())
-			return it->second.state;
+		const WaylandWindowModel::WindowRecord* record = mModel.window(groupWindow->mWaylandHandle);
+		if (record)
+			return record->state;
 
 		return STATE_NORMAL;
+	}
+
+	uint32_t getWindowId(GroupWindow* groupWindow)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle)
+			return 0;
+
+		const WaylandWindowModel::WindowRecord* record = mModel.window(groupWindow->mWaylandHandle);
+		return record ? record->id : 0;
+	}
+
+	std::optional<uint32_t> getWayfireViewId(GroupWindow* groupWindow)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle)
+			return std::nullopt;
+
+		const WaylandWindowModel::WindowRecord* record = mModel.window(groupWindow->mWaylandHandle);
+		if (!record)
+			return std::nullopt;
+
+		return record->wayfireViewId;
+	}
+
+	size_t getWindowOrdinal(GroupWindow* groupWindow, bool matchTitle)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle)
+			return 0;
+
+		return mModel.ordinalFor(groupWindow->mWaylandHandle, matchTitle);
+	}
+
+	bool isWindowOnAnyOutput(GroupWindow* groupWindow)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle)
+			return true;
+
+		return mModel.isOnAnyOutput(groupWindow->mWaylandHandle);
 	}
 
 	GdkPixbuf* getMiniIcon(GroupWindow* groupWindow)
@@ -420,6 +472,61 @@ namespace WaylandWnck
 		// Wayland protocol doesn't provide window icons.
 		// Icons are loaded via AppInfo from .desktop files.
 		return nullptr;
+	}
+
+	void recordInteraction(GroupWindow* groupWindow)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle)
+			return;
+
+		mModel.recordInteraction(groupWindow->mWaylandHandle);
+		if (groupWindow->mGroup)
+			groupWindow->mGroup->setTopWindow(groupWindow);
+	}
+
+	void registerCaptureToplevel(ext_foreign_toplevel_handle_v1* handle)
+	{
+		mModel.ensureCapture(handle);
+	}
+
+	void unregisterCaptureToplevel(ext_foreign_toplevel_handle_v1* handle)
+	{
+		mModel.eraseCapture(handle);
+	}
+
+	void clearCaptureToplevels()
+	{
+		mModel.clearCaptures();
+	}
+
+	void setCaptureToplevelTitle(ext_foreign_toplevel_handle_v1* handle, const char* title)
+	{
+		mModel.setCaptureTitle(handle, title);
+	}
+
+	void setCaptureToplevelAppId(ext_foreign_toplevel_handle_v1* handle, const char* appId)
+	{
+		mModel.setCaptureAppId(handle, appId);
+	}
+
+	void setCaptureToplevelIdentifier(ext_foreign_toplevel_handle_v1* handle, const char* identifier)
+	{
+		mModel.setCaptureIdentifier(handle, identifier);
+	}
+
+	ext_foreign_toplevel_handle_v1* findCaptureToplevel(GroupWindow* groupWindow, std::string* reason)
+	{
+		if (!groupWindow || !groupWindow->mWaylandHandle) {
+			if (reason)
+				*reason = "window missing";
+			return nullptr;
+		}
+
+		WaylandWindowModel::CaptureMatch match = mModel.matchCapture(groupWindow->mWaylandHandle);
+		if (reason)
+			*reason = match.reason;
+
+		return static_cast<ext_foreign_toplevel_handle_v1*>(match.handle);
 	}
 
 	GtkWidget* buildActionMenu(GroupWindow* groupWindow, Group* group)
@@ -558,6 +665,7 @@ namespace WaylandWnck
 		if (!groupWindow || !groupWindow->mWaylandHandle || !seat)
 			return;
 
+		recordInteraction(groupWindow);
 		zwlr_foreign_toplevel_handle_v1_activate(
 			static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle),
 			seat
@@ -570,6 +678,7 @@ namespace WaylandWnck
 		if (!groupWindow || !groupWindow->mWaylandHandle)
 			return;
 
+		recordInteraction(groupWindow);
 		zwlr_foreign_toplevel_handle_v1_set_minimized(
 			static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle)
 		);
@@ -581,6 +690,7 @@ namespace WaylandWnck
 		if (!groupWindow || !groupWindow->mWaylandHandle || !seat)
 			return;
 
+		recordInteraction(groupWindow);
 		auto handle = static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle);
 
 		// Maximize and activate (as requested by user)
@@ -594,6 +704,7 @@ namespace WaylandWnck
 		if (!groupWindow || !groupWindow->mWaylandHandle)
 			return;
 
+		recordInteraction(groupWindow);
 		zwlr_foreign_toplevel_handle_v1_unset_maximized(
 			static_cast<zwlr_foreign_toplevel_handle_v1*>(groupWindow->mWaylandHandle)
 		);
